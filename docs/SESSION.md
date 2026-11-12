@@ -59,8 +59,11 @@ or `/usr/local/share/wayland-sessions`, so `--user` is for TTY use.
 A crash ends the whole session, so when the compositor stops with an error (status) or a signal, the script
 writes which one to `session.log` (under systemd also the last 30 lines of the unit's journal) and prints a
 short message on the terminal the session was started from. The script's exit status is the compositor's.
-(The compositor is no longer `exec`ed for this.) A state dump from the dying compositor itself is not
-written yet; `pkill -USR1 wmaker-wl` makes one in a running session.
+(The compositor is no longer `exec`ed for this.) A Zig panic in the compositor (failed assertion,
+`unreachable`, index out of bounds) prints the message, then a state dump (outputs, workspaces, windows, seats,
+the last 80 log lines), then the stack trace, all to stderr and so into `session.log` (or the journal). Look for
+`wmaker-wl: crash:`. A crash inside wlroots or libc leaves no dump; `pkill -USR1 wmaker-wl` makes one in a
+running session.
 
 `WMAKER_NO_SYSTEMD=1` forces the second way, `WMAKER_WL=/path` runs another compositor binary
 (also without systemd).

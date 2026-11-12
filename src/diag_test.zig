@@ -12,6 +12,7 @@ const outputs = @import("outputs.zig");
 const monitors = @import("monitors.zig");
 const invariants = @import("invariants.zig");
 const dump = @import("dump.zig");
+const diag = @import("diag.zig");
 const mt = @import("model_test.zig");
 
 const Fixture = mt.Fixture;
@@ -180,6 +181,25 @@ test "dump: shows outputs, workspaces, windows and a clean invariant check" {
     try expect(std.mem.indexOf(u8, out, "invariants: all hold") != null);
     try expect(std.mem.indexOf(u8, out, "perf (ms)") != null);
     try expect(std.mem.indexOf(u8, out, "recent log") != null);
+}
+
+test "crash report: the state dump between two marker lines" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    named(f.out, "eDP-1");
+    const a = try f.newWindow();
+    var id_buf = "foot".*;
+    a.app_id = &id_buf;
+    try workspace.placeTiled(&f.wm, f.cur(), a);
+
+    var buf: [16 * 1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try diag.crashReport(&f.wm, &w);
+    const out = w.buffered();
+    try expect(std.mem.startsWith(u8, out, "wmaker-wl: state of the dying process:\n"));
+    try expect(std.mem.indexOf(u8, out, "output 0: Acme M1 (eDP-1)") != null);
+    try expect(std.mem.indexOf(u8, out, "foot") != null);
+    try expect(std.mem.endsWith(u8, out, "the stack trace follows\n"));
 }
 
 test "dump: marks a window that remembers its home monitor, and an unplaced one" {

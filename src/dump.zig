@@ -2,9 +2,9 @@
 //
 // A readable picture of the whole window manager state, for bug reports.
 //
-// `pkill -USR1 wmaker-wl` writes it to the log (`info(dump)`) and to
-// `$XDG_STATE_HOME/wmaker-wl/state-dump.txt` (else ~/.local/state/...):
-// outputs and the monitors behind them, every workspace with its columns and
+// `pkill -USR1 wmaker-wl` writes it to `$XDG_RUNTIME_DIR/wmaker-wl-state.txt`
+// (else /tmp; into the log if that fails), a panic prints it to stderr before
+// the stack trace (diag.zig). It holds: outputs and the monitors behind them, every workspace with its columns and
 // windows, seats, the monitor rules in force, the perf table, the invariant
 // check and the last log lines. Reads the model only; no Wayland requests.
 
@@ -43,6 +43,7 @@ fn writeOutputs(wm: *WindowManager, w: *std.Io.Writer) Error!void {
         try w.print("output {d}: {s} {d}x{d}+{d}+{d}", .{ n, out.mon.label(&lbl), out.rect.w, out.rect.h, out.rect.x, out.rect.y });
         if (out.removed) try w.writeAll(" REMOVED");
         if (out.disabled) try w.writeAll(" disabled");
+        if (out.mirror) try w.writeAll(" mirror");
         if (out.primary) try w.writeAll(" primary");
         if (wm.active_output == out) try w.writeAll(" [working]");
         if (!out.settled) try w.writeAll(" (not settled)");

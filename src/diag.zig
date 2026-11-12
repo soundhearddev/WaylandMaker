@@ -13,6 +13,12 @@
 //
 // The signal handler only sets a flag; the dump itself happens in the next
 // manage sequence (it reads the model, which must not change underneath).
+//
+// A crash (a Zig panic: failed assertion, `unreachable`, index out of bounds,
+// integer overflow) writes the same state dump to stderr before the stack
+// trace (`crashPanic`, installed as `panic` in main.zig). stderr ends up in
+// `session.log` or the journal, so what the session was doing is in the log
+// the user is told to read. Not covered: a crash inside wlroots or libc.
 
 const std = @import("std");
 const log = std.log.scoped(.check);
@@ -71,4 +77,43 @@ pub fn maybeDump(wm: *types.WindowManager) void {
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |l| std.log.scoped(.dump).info("{s}", .{l});
     }
+}
+
+// ---- a crash --------------------------------------------------------------------------
+
+/// The model the crash handler reads: set once it exists, null again before
+/// it is freed.
+var crash_wm: ?*types.WindowManager = null;
+/// A second panic (in the dump itself) goes straight to the default one.
+var in_crash = std.atomic.Value(bool).init(false);
+/// Not on the stack: a panic may come from a deep one.
+var crash_buf: [64 * 1024]u8 = undefined;
+
+pub fn watchForCrash(wm: ?*types.WindowManager) void {
+    crash_wm = wm;
+}
+
+/// What a crash prints after its message: the state dump (dump.zig, the last
+/// 80 log lines included) between two marker lines that are easy to find in
+/// a long log.
+pub fn crashReport(wm: *types.WindowManager, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    try w.writeAll("wmaker-wl: state of the dying process:\n");
+    try dump.write(wm, w, 80);
+    try w.writeAll("wmaker-wl: end of the state dump; the stack trace follows\n");
+}
+
+/// The `panic` of the program: say what happened, print the state dump, then
+/// do what the default handler does (stack trace, abort). The message comes
+/// first and alone, so that it is in the log even if reading the model
+/// goes wrong in a broken state.
+pub fn crashPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
+    if (crash_wm) |wm| {
+        if (!in_crash.swap(true, .monotonic)) {
+            std.debug.print("\nwmaker-wl: crash: {s}\n", .{msg});
+            var w: std.Io.Writer = .fixed(&crash_buf);
+            crashReport(wm, &w) catch {}; // too long: what fitted is still useful
+            std.debug.print("{s}", .{w.buffered()});
+        }
+    }
+    std.debug.defaultPanic(msg, first_trace_addr);
 }

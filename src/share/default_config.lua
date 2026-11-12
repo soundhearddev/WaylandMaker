@@ -191,6 +191,14 @@ accel_profile = "default"        -- "flat" (1:1) | "adaptive" | "default" (what 
 click_method = "default"         -- touchpad: "button_areas" | "clickfinger" | "default"
 left_handed = false              -- swap the left and the right button
 repeat_binds = true              -- false: a bind fires once per press, however long it is held
+-- The same settings for single devices. A device is named by part of its name
+-- (see `libinput list-devices`), by its USB id `vvvv:pppp`, or `*`; `type` is
+-- "touchpad" or "mouse"; `enabled = false` turns the device off. Rules apply in
+-- order, a later one wins, and what a rule leaves out stays as set above.
+--   pointer("TouchPad", { tap_to_click = true, natural_scroll = true })
+--   pointer("046d:c52b", { accel_profile = "flat", accel_speed = -20 })
+--   pointer("*", { type = "mouse", natural_scroll = false })
+--   pointer("Logitech", { left_handed = true })
 
 -- The keymap of the keyboards. Empty = not set: then XKB_DEFAULT_LAYOUT & co,
 -- then the system's own setting (/etc/default/keyboard, 00-keyboard.conf,
