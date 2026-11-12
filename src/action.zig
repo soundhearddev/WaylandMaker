@@ -454,6 +454,7 @@ pub fn run(wm: *WindowManager, cmd: Command) void {
         .reload_config => wm.reload_pending = true,
         .menu_root => wm.menu_request = .root,
         .menu_windows => wm.menu_request = .windows,
+        .blank_screen => wm.blank_request = true,
         // `workspace_wrap = false`: stop at the last / first workspace.
         .workspace_next => if (stepWorkspace(cfg, out, true)) |t| switchWorkspace(wm, out, t),
         .workspace_prev => if (stepWorkspace(cfg, out, false)) |t| switchWorkspace(wm, out, t),

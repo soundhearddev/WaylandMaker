@@ -342,6 +342,10 @@ pub const Config = struct {
     /// A change of the monitors counts after this many ms without another
     /// one (hot-plugging announces them one after the other).
     monitor_settle_ms: u32 = 400,
+    /// Seconds without input until the screens are switched off (DPMS), the
+    /// first input switches them on again; 0: never. Programs holding an idle
+    /// inhibitor keep them on. See power.zig.
+    blank_after: u32 = 0,
     /// `monitor("DP-1", { ... })` and `monitor_profile{ ... }`, see monitors.zig.
     /// Appended to while config.lua (and what it includes) runs; the strings
     /// live in the config arena.
@@ -1511,12 +1515,22 @@ fn kindOf(comptime name: []const u8) Kind {
     };
 }
 
+/// The longest `blank_after`: a day.
+pub const max_blank_after_s: u32 = 86_400;
+
+/// The timer delay for `blank_after` seconds, in ms: never 0 (that would
+/// disarm the timer) and never more than the limit (the event loop takes a C int).
+pub fn blankDelayMs(secs: u32) c_int {
+    return @intCast(@max(@min(secs, max_blank_after_s) * 1000, 1));
+}
+
 /// The values an integer option accepts. Pixel values are 0 ..`max_pixels`:
 /// the layout multiplies and sums them, and an absurd one would overflow.
 fn intRange(comptime name: []const u8) struct { min: i64, max: i64 } {
     if (comptime std.mem.eql(u8, name, "dock_size")) return .{ .min = min_dock_size, .max = max_dock_size };
     if (comptime std.mem.eql(u8, name, "workspace_count")) return .{ .min = 1, .max = max_workspaces };
     if (comptime std.mem.eql(u8, name, "monitor_settle_ms")) return .{ .min = 0, .max = 10_000 };
+    if (comptime std.mem.eql(u8, name, "blank_after")) return .{ .min = 0, .max = max_blank_after_s };
     if (comptime std.mem.eql(u8, name, "accel_speed")) return .{ .min = -100, .max = 100 };
     return .{ .min = 0, .max = max_pixels };
 }
@@ -3452,6 +3466,25 @@ test "themes accept look options only" {
     try std.testing.expect(!themeKey("terminal"));
     try std.testing.expect(!themeKey("min_window_size"));
     try std.testing.expect(!themeKey("not_an_option"));
+}
+
+test "blank_after: an option up to a day, and its timer delay" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cfg: Config = .{ .arena = .init(std.testing.allocator) };
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(u32, 0), cfg.blank_after); // off by default
+    try parseText(arena.allocator(), &cfg, "blank_after = 300\n");
+    try std.testing.expectEqual(@as(u32, 0), cfg.parse_warnings);
+    try std.testing.expectEqual(@as(u32, 300), cfg.blank_after);
+    try parseText(arena.allocator(), &cfg, "blank_after = 86401\nblank_after = -1\n");
+    try std.testing.expectEqual(@as(u32, 2), cfg.parse_warnings);
+    try std.testing.expectEqual(@as(u32, 300), cfg.blank_after);
+
+    try std.testing.expectEqual(@as(c_int, 300_000), blankDelayMs(300));
+    try std.testing.expectEqual(@as(c_int, 1), blankDelayMs(0));
+    try std.testing.expectEqual(@as(c_int, 86_400_000), blankDelayMs(max_blank_after_s));
+    try std.testing.expectEqual(@as(c_int, 86_400_000), blankDelayMs(4_000_000_000));
 }
 
 test "integer and fraction bounds follow the option" {

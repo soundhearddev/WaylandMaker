@@ -34,6 +34,7 @@ const layer = @import("layer.zig");
 const LayerSurface = layer.LayerSurface;
 const libinput = @import("libinput.zig");
 const Protocols = @import("protocols.zig").Protocols;
+const Power = @import("power.zig").Power;
 const Lock = @import("lock.zig").Lock;
 const MenuUi = @import("menu_scene.zig").MenuUi;
 const MiniUi = @import("mini_scene.zig").MiniUi;
@@ -69,6 +70,8 @@ pub const Server = struct {
     dock_ui: *DockUi = undefined,
     /// Fractional scale, idle, activation, capture ... (protocols.zig).
     protocols: *Protocols = undefined,
+    /// Screens off after `blank_after` seconds without input (power.zig).
+    power: *Power = undefined,
     /// The screen locker (ext-session-lock).
     lock: *Lock = undefined,
     /// The root menu and the window list (menu_scene.zig).
@@ -207,6 +210,8 @@ pub const Server = struct {
 
         server.protocols = try Protocols.create(server);
         errdefer server.protocols.destroy();
+        server.power = try Power.create(server);
+        errdefer server.power.destroy();
         server.lock = try Lock.create(server);
         errdefer server.lock.destroy();
         try server.cursor.init(server);
@@ -277,6 +282,7 @@ pub const Server = struct {
         server.mini_ui.destroy();
         server.menu_ui.destroy();
         server.lock.destroy();
+        server.power.destroy();
         server.protocols.destroy();
         server.scene.tree.node.destroy();
         server.backend.destroy();
@@ -430,6 +436,11 @@ pub const Server = struct {
             server.wm.menu_request = null;
             server.menu_ui.openAtPointer(req);
         }
+        // The `blank_screen` command.
+        if (server.wm.blank_request) {
+            server.wm.blank_request = false;
+            server.power.blankNow();
+        }
         // The `monitor()` rules on the real outputs (mode, scale, place, on/off).
         var mit = server.monitors.iterator(.forward);
         while (mit.next()) |m| m.applyRule();
@@ -456,6 +467,7 @@ pub const Server = struct {
             kb.applyRepeatInfo();
         }
         libinput.reconfigure(&server.pointers, &server.wm.cfg);
+        server.power.configChanged();
     }
 
     /// Monitor changes wait for a quiet time before the rules apply: sleep

@@ -25,6 +25,7 @@ const monitors = model.monitors;
 
 const layer = @import("layer.zig");
 const Server = @import("server.zig").Server;
+const Power = @import("power.zig").Power;
 
 /// The part of a monitor's rule the compositor carries out.
 const Applied = struct {
@@ -105,6 +106,8 @@ pub const Monitor = struct {
         if (wlr_output.scale > 1) server.cursor.xcursor.load(wlr_output.scale) catch {};
         m.syncRect();
         log.info("output {s}: {d}x{d}", .{ name, out.rect.w, out.rect.h });
+        // A monitor that comes up while the others are dark: everything on.
+        server.power.activity();
         server.scheduleManage();
     }
 
@@ -158,6 +161,8 @@ pub const Monitor = struct {
             // The cursor theme at the new scale.
             if (out.scale > 1) m.server.cursor.xcursor.load(out.scale) catch {};
             manage.setOutputScale(m.server.wm, m.out, @intFromFloat(@round(out.scale)));
+            // The commit above switched it on; while the screens are blanked it stays dark.
+            if (m.server.power.blanked) _ = Power.setLit(m, false);
         }
 
         if (!want.enabled) {

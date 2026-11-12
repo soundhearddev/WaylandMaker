@@ -29,7 +29,10 @@ Still open: running it on real monitors. (The layer-shell XML is vendored in `pr
 
 - [ ] **VT switch, suspend and resume**: outputs and input must come back after `Ctrl+Alt+F<N>` and after sleep. `server.zig` now listens to the session's active signal (redraw, manage pass, idle reset); wlroots restores the devices itself. Still to test on a TTY and after suspend
 - [ ] **GPU**: multi-GPU, a GPU that disappears. *`WLR_RENDERER`/`WLR_DRM_DEVICES` are documented in [DEBUGGING.md](DEBUGGING.md#graphics-and-backend-variables).*
-- [ ] **Output power and DPMS**: blank the screen on idle, wake on input (needs idle-notify first)
+- [x] **Output power and DPMS**: `blank_after = <seconds>` switches the screens off after that long without input, the first input
+      switches them on again; an idle inhibitor (video) keeps them on; the `blank_screen` command switches them off at once
+      (`power.zig`, [MONITORS.md](MONITORS.md); not run). Still open: `wlr-output-power-management` (needs the wlr-protocols
+      dependency) so that `swayidle`-style tools can drive it, and a blanked screen after a config reload that changes `monitor()` rules is only kept dark by `applyRule`, not tested.
 - [ ] `xdg-dialog`, `xdg-toplevel-icon`, `tearing-control` (games): not served; check which real programs need them. Served now (`protocols.zig`, not run): `xdg-foreign`, `content-type`, `alpha-modifier`, `ext-data-control`
 - [ ] `security-context` and who may use which protocol: the manager and a global filter are in `protocols.zig` (sandboxed clients do not see capture, data-control, idle-notify, layer-shell, security-context). Open: input injection, and the wlr-protocols ones once they exist; not run
 - [ ] **Client misbehaviour**: a client that does not answer a configure, ignores `ack`, or floods requests must not stall the manage pass (timeouts, per-client limits)

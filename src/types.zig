@@ -569,6 +569,9 @@ pub const WindowManager = struct {
     /// A bind asked for a menu (`menu_root`, `menu_windows`); the compositor
     /// opens it after the pass and clears this.
     menu_request: ?MenuRequest = null,
+    /// The `blank_screen` command asked for the screens to be switched off;
+    /// the compositor does it after the pass and clears this.
+    blank_request: bool = false,
     /// Bumped by every (re)load of the configuration (boot.loadModel). The
     /// compositor compares it with the one it last applied to its devices
     /// (keyboard repeat) and applies the config again when it differs.
@@ -661,6 +664,10 @@ pub const Command = union(enum) {
     /// right and middle click on the desktop, as a key).
     menu_root,
     menu_windows,
+
+    /// Switch the screens off now (what `blank_after` does after a while of
+    /// silence); the next input switches them on. See power.zig.
+    blank_screen,
 
     /// Window Maker's miniaturize / hide. See workspace.minimize.
     minimize,

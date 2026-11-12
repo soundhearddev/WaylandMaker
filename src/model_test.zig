@@ -1777,6 +1777,19 @@ test "menu_root and menu_windows only record a request (the compositor opens the
     try std.testing.expectEqual(types.MenuRequest.windows, f.wm.menu_request.?);
 }
 
+test "blank_screen only records a request (the compositor switches the screens off)" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    var cfg = try config.load(std.testing.io, std.testing.allocator);
+    defer cfg.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expect((try action_mod.parse(arena.allocator(), &cfg, "blank_screen")) == .blank_screen);
+    try std.testing.expect(!f.wm.blank_request);
+    action_mod.run(&f.wm, .blank_screen);
+    try std.testing.expect(f.wm.blank_request);
+}
+
 test "set_column_width sets the active column and ends maximize" {
     const f = try Fixture.init();
     defer f.deinit();

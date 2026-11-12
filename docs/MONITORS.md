@@ -79,6 +79,22 @@ profiles, the one with the most `needs` wins, then one with `exact`, then the on
 runs **once per set of monitors**, not on every event, so a mode change or a reload does not start it
 again. Misspelled keys produce a warning.
 
+## Screen blanking
+
+```lua
+blank_after = 300                         -- seconds without input until the screens go dark; 0 (default): never
+bind("Super+Ctrl+l", "blank_screen")      -- dark right now
+```
+
+After `blank_after` seconds without keyboard, pointer or touch input every lit monitor is switched off (the
+real output only: it stays on the desk and keeps its windows, so waking up changes no layout). The first input
+switches them on again; input in the half second after a `blank_screen` does not (the release of the key that
+asked for it). A program that holds an idle inhibitor (`zwp_idle_inhibitor_v1`: video players, presentations)
+keeps the screens on; `blank_screen` ignores that, it is a key the user pressed. A monitor that is plugged in
+while the others are dark wakes all of them. While another session owns the screens (VT switch) nothing is
+switched. Locking is a separate matter: `swaylock` or any `ext-session-lock` client does that, this only
+turns the light off. See `power.zig`.
+
 ## Looking at the state
 
 ```
