@@ -101,6 +101,15 @@ pub const CenterMode = enum {
     never,
 };
 
+/// What dragging a tiled window with the mouse does (`tiled_drag`).
+pub const TiledDrag = enum {
+    /// It leaves the strip and floats (after `drag_threshold` pixels).
+    float,
+    /// It stays tiled and moves to the place under the pointer: between
+    /// two columns, or into a column (workspace.dropTarget).
+    reorder,
+};
+
 pub const NewWindowMode = enum {
     /// Open new windows in a fresh column right of the focused one.
     new_column,
@@ -125,6 +134,72 @@ pub const AccelProfile = enum { default, flat, adaptive };
 /// of the pad is the right (and middle) button, `clickfinger` = the number of
 /// fingers decides. `default` leaves what libinput chose.
 pub const ClickMethod = enum { default, button_areas, clickfinger };
+
+/// Which pointing devices a `pointer()` rule is about: a touchpad (a device
+/// with tap fingers), a mouse (every other pointing device) or both.
+pub const PointerKind = enum { any, touchpad, mouse };
+
+/// At most this many `pointer()` rules.
+pub const max_pointer_rules = 32;
+
+/// `pointer("TouchPad", { tap_to_click = false })`: libinput settings for the
+/// devices that `match` names. A field that is not set (null) leaves what the
+/// global option (or an earlier rule) says.
+pub const PointerRule = struct {
+    /// `*` (every device), `vvvv:pppp` (USB vendor and product id in hex,
+    /// as `libinput list-devices` and `lsusb` show them) or part of the
+    /// device's name, case-insensitive.
+    match: []const u8,
+    kind: PointerKind = .any,
+    enabled: ?bool = null,
+    tap_to_click: ?bool = null,
+    natural_scroll: ?bool = null,
+    disable_while_typing: ?bool = null,
+    accel_speed: ?i32 = null,
+    accel_profile: ?AccelProfile = null,
+    click_method: ?ClickMethod = null,
+    left_handed: ?bool = null,
+
+    pub fn matches(r: *const PointerRule, dev: PointerDevice) bool {
+        switch (r.kind) {
+            .any => {},
+            .touchpad => if (!dev.touchpad) return false,
+            .mouse => if (dev.touchpad) return false,
+        }
+        if (std.mem.eql(u8, r.match, "*")) return true;
+        if (parseUsbId(r.match)) |id| return id.vendor == dev.vendor and id.product == dev.product;
+        return monitors.containsNoCase(dev.name, r.match);
+    }
+};
+
+/// What a rule can tell about a device.
+pub const PointerDevice = struct {
+    name: []const u8 = "",
+    vendor: u32 = 0,
+    product: u32 = 0,
+    touchpad: bool = false,
+};
+
+/// The settings one device ends up with: the global options, then every
+/// matching `pointer()` rule in the order of the file.
+pub const PointerSettings = struct {
+    enabled: bool = true,
+    tap_to_click: bool,
+    natural_scroll: bool,
+    disable_while_typing: bool,
+    accel_speed: i32,
+    accel_profile: AccelProfile,
+    click_method: ClickMethod,
+    left_handed: bool,
+};
+
+/// `046d:c52b` (four hex digits, a colon, four hex digits).
+fn parseUsbId(s: []const u8) ?struct { vendor: u32, product: u32 } {
+    if (s.len != 9 or s[4] != ':') return null;
+    const vendor = std.fmt.parseInt(u32, s[0..4], 16) catch return null;
+    const product = std.fmt.parseInt(u32, s[5..9], 16) catch return null;
+    return .{ .vendor = vendor, .product = product };
+}
 
 /// Window Maker's `IconificationStyle`: what a window does on its way to the
 /// Dock when it is minimized and back when it is restored (miniaturize.zig).
@@ -276,6 +351,10 @@ pub const Config = struct {
     /// A change of the monitors counts after this many ms without another
     /// one (hot-plugging announces them one after the other).
     monitor_settle_ms: u32 = 400,
+    /// Seconds without input until the screens are switched off (DPMS), the
+    /// first input switches them on again; 0: never. Programs holding an idle
+    /// inhibitor keep them on. See power.zig.
+    blank_after: u32 = 0,
     /// `monitor("DP-1", { ... })` and `monitor_profile{ ... }`, see monitors.zig.
     /// Appended to while config.lua (and what it includes) runs; the strings
     /// live in the config arena.
@@ -299,6 +378,9 @@ pub const Config = struct {
     /// floating layer. Prevents an accidental click-drag from wrecking
     /// the layout.
     drag_threshold: i32 = 24,
+    /// `float`: dragging a tiled window makes it float; `reorder`: it stays
+    /// tiled and is put where the pointer lets go (live, as you drag).
+    tiled_drag: TiledDrag = .float,
     /// Size of a fresh floating window as a fraction of the output.
     floating_size: f64 = 0.6,
     focus_follows_mouse: bool = false,
@@ -384,6 +466,10 @@ pub const Config = struct {
     click_method: ClickMethod = .default,
     /// Touchpads and mice: swap the left and the right button.
     left_handed: bool = false,
+    /// `pointer("name", { ... })`: settings of single devices on top of the
+    /// options above. Appended to while config.lua runs; the strings live in
+    /// the config arena.
+    pointer_rules: std.ArrayList(PointerRule) = .empty,
 
     // ---- Dock and Clip (dock_model.zig, dock_scene.zig) --------------------------
     /// Draw the Dock: a column of tiles on one screen edge. Its first tile is
@@ -451,6 +537,33 @@ pub const Config = struct {
     /// The Lua state of config.lua, kept alive after the script ran only if
     /// it bound Lua functions (`bind(combo, function)`): they live in it.
     script: ?*lua.State = null,
+
+    /// The libinput settings of one device: the global options, then every
+    /// matching `pointer()` rule in the order of the file (a later rule wins
+    /// over an earlier one for the fields it sets).
+    pub fn pointerSettings(cfg: *const Config, dev: PointerDevice) PointerSettings {
+        var out: PointerSettings = .{
+            .tap_to_click = cfg.tap_to_click,
+            .natural_scroll = cfg.natural_scroll,
+            .disable_while_typing = cfg.disable_while_typing,
+            .accel_speed = cfg.accel_speed,
+            .accel_profile = cfg.accel_profile,
+            .click_method = cfg.click_method,
+            .left_handed = cfg.left_handed,
+        };
+        for (cfg.pointer_rules.items) |*r| {
+            if (!r.matches(dev)) continue;
+            if (r.enabled) |v| out.enabled = v;
+            if (r.tap_to_click) |v| out.tap_to_click = v;
+            if (r.natural_scroll) |v| out.natural_scroll = v;
+            if (r.disable_while_typing) |v| out.disable_while_typing = v;
+            if (r.accel_speed) |v| out.accel_speed = v;
+            if (r.accel_profile) |v| out.accel_profile = v;
+            if (r.click_method) |v| out.click_method = v;
+            if (r.left_handed) |v| out.left_handed = v;
+        }
+        return out;
+    }
 
     pub fn deinit(cfg: *Config) void {
         if (cfg.script) |L| lua.close(L);
@@ -703,6 +816,7 @@ pub fn parseWith(
         lua.register(L, "include", cInclude);
         lua.register(L, "monitor", cMonitor);
         lua.register(L, "monitor_profile", cMonitorProfile);
+        lua.register(L, "pointer", cPointer);
         lua.register(L, "theme", cTheme);
         lua.register(L, "run", cRun);
         lua.register(L, "spawn", cSpawn);
@@ -1057,6 +1171,69 @@ fn cMonitorProfile(L: *lua.State) i32 {
     return 0;
 }
 
+// ---- pointer() ------------------------------------------------------------------
+
+const pointer_keys = [_][]const u8{
+    "type",         "enabled",      "tap_to_click", "natural_scroll", "disable_while_typing",
+    "accel_speed",  "accel_profile", "click_method", "left_handed",
+};
+
+/// A field that is a name of the enum `E` (`"flat"`), or null when it is not
+/// set. Anything else (a number, an unknown name) is `error.Invalid`.
+fn optEnum(comptime E: type, L: *lua.State, idx: i32, key: []const u8) error{Invalid}!?E {
+    lua.rawGetString(L, idx, key);
+    defer lua.pop(L, 1);
+    if (lua.typeOf(L, -1) == lua.T_NIL) return null;
+    const text = lua.toSlice(L, -1) orelse return error.Invalid;
+    return std.meta.stringToEnum(E, text) orelse error.Invalid;
+}
+
+/// `pointer("TouchPad", { tap_to_click = false })`: libinput settings for the
+/// devices a name matches (part of the device's name, `vvvv:pppp` for a USB
+/// vendor and product id, or `*`). `type = "touchpad"` or `"mouse"` narrows it
+/// to one kind of device, `enabled = false` turns a device off. The fields of
+/// the global options work here too; what a rule does not set stays as it
+/// is. Rules apply in the order of the file, a later one wins.
+fn cPointer(L: *lua.State) i32 {
+    const ctx = active orelse return 0;
+    const match = lua.toSlice(L, 1);
+    if (match == null or match.?.len == 0 or lua.typeOf(L, 2) != lua.T_TABLE) {
+        ctx.warnAt("pointer() takes a name and a table: pointer(\"TouchPad\", {{ tap_to_click = false }})", .{});
+        return 0;
+    }
+    warnUnknownKeys(ctx, 2, &pointer_keys, "pointer()");
+    var rule: PointerRule = .{ .match = ctx.a.dupe(u8, match.?) catch {
+        ctx.oom = true;
+        return 0;
+    } };
+    const bad = struct {
+        fn at(c: *Ctx, key: []const u8) i32 {
+            c.warnAt("pointer(): `{s}` has a wrong value, the rule is ignored", .{key});
+            return 0;
+        }
+    }.at;
+    rule.kind = (optEnum(PointerKind, L, 2, "type") catch return bad(ctx, "type (\"touchpad\", \"mouse\" or \"any\")")) orelse .any;
+    rule.enabled = optBool(L, 2, "enabled") catch return bad(ctx, "enabled");
+    rule.tap_to_click = optBool(L, 2, "tap_to_click") catch return bad(ctx, "tap_to_click");
+    rule.natural_scroll = optBool(L, 2, "natural_scroll") catch return bad(ctx, "natural_scroll");
+    rule.disable_while_typing = optBool(L, 2, "disable_while_typing") catch return bad(ctx, "disable_while_typing");
+    rule.left_handed = optBool(L, 2, "left_handed") catch return bad(ctx, "left_handed");
+    rule.accel_speed = optInt(L, 2, "accel_speed") catch return bad(ctx, "accel_speed");
+    if (rule.accel_speed) |v| {
+        if (v < -100 or v > 100) return bad(ctx, "accel_speed (-100 to 100)");
+    }
+    rule.accel_profile = optEnum(AccelProfile, L, 2, "accel_profile") catch return bad(ctx, "accel_profile (\"flat\", \"adaptive\" or \"default\")");
+    rule.click_method = optEnum(ClickMethod, L, 2, "click_method") catch return bad(ctx, "click_method (\"button_areas\", \"clickfinger\" or \"default\")");
+    if (ctx.cfg.pointer_rules.items.len >= max_pointer_rules) {
+        ctx.warnAt("pointer(): at most {d} rules", .{max_pointer_rules});
+        return 0;
+    }
+    ctx.cfg.pointer_rules.append(ctx.a, rule) catch {
+        ctx.oom = true;
+    };
+    return 0;
+}
+
 /// Where `run`, `spawn` and `shell` send their text (action.runFromLua; set
 /// at start-up, config.zig cannot import action.zig).
 pub var runner: ?*const fn ([]const u8) void = null;
@@ -1286,7 +1463,7 @@ const ParseError = error{ Invalid, UnknownKey, OutOfMemory };
 
 /// Fields of `Config` that are not options.
 const not_options = [_][]const u8{
-    "arena", "config_file",    "explicit", "monitor_rules", "monitor_profiles",
+    "arena", "config_file",    "explicit", "monitor_rules", "monitor_profiles", "pointer_rules",
     "binds", "parse_warnings", "script",
 };
 
@@ -1350,12 +1527,22 @@ fn kindOf(comptime name: []const u8) Kind {
     };
 }
 
+/// The longest `blank_after`: a day.
+pub const max_blank_after_s: u32 = 86_400;
+
+/// The timer delay for `blank_after` seconds, in ms: never 0 (that would
+/// disarm the timer) and never more than the limit (the event loop takes a C int).
+pub fn blankDelayMs(secs: u32) c_int {
+    return @intCast(@max(@min(secs, max_blank_after_s) * 1000, 1));
+}
+
 /// The values an integer option accepts. Pixel values are 0 ..`max_pixels`:
 /// the layout multiplies and sums them, and an absurd one would overflow.
 fn intRange(comptime name: []const u8) struct { min: i64, max: i64 } {
     if (comptime std.mem.eql(u8, name, "dock_size")) return .{ .min = min_dock_size, .max = max_dock_size };
     if (comptime std.mem.eql(u8, name, "workspace_count")) return .{ .min = 1, .max = max_workspaces };
     if (comptime std.mem.eql(u8, name, "monitor_settle_ms")) return .{ .min = 0, .max = 10_000 };
+    if (comptime std.mem.eql(u8, name, "blank_after")) return .{ .min = 0, .max = max_blank_after_s };
     if (comptime std.mem.eql(u8, name, "accel_speed")) return .{ .min = -100, .max = 100 };
     return .{ .min = 0, .max = max_pixels };
 }
@@ -2050,6 +2237,77 @@ test "libinput options: defaults, values, and what is refused" {
     try std.testing.expectEqual(AccelProfile.flat, cfg.accel_profile);
     try std.testing.expectEqual(ClickMethod.clickfinger, cfg.click_method);
     try std.testing.expectEqual(@as(u32, 3), cfg.parse_warnings);
+}
+
+test "pointer(): rules are matched by name, id and kind, and a later rule wins" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cfg: Config = .{ .arena = .init(std.testing.allocator) };
+    defer cfg.deinit();
+    try parseText(arena.allocator(), &cfg,
+        \\accel_speed = 10
+        \\pointer("touchpad", { accel_speed = -20, tap_to_click = false })
+        \\pointer("046d:c52b", { type = "mouse", accel_profile = "flat", left_handed = true })
+        \\pointer("*", { natural_scroll = true })
+        \\pointer("TouchPad", { accel_speed = 30 })
+        \\pointer("Keyboard Mouse", { enabled = false })
+    );
+    try std.testing.expectEqual(@as(u32, 0), cfg.parse_warnings);
+    try std.testing.expectEqual(@as(usize, 5), cfg.pointer_rules.items.len);
+
+    const pad = cfg.pointerSettings(.{ .name = "SynPS/2 Synaptics TouchPad", .vendor = 2, .product = 7, .touchpad = true });
+    try std.testing.expectEqual(@as(i32, 30), pad.accel_speed); // the later rule won
+    try std.testing.expect(!pad.tap_to_click);
+    try std.testing.expect(pad.natural_scroll);
+    try std.testing.expect(pad.enabled);
+    try std.testing.expect(!pad.left_handed);
+    try std.testing.expectEqual(AccelProfile.default, pad.accel_profile);
+
+    const mouse = cfg.pointerSettings(.{ .name = "Logitech USB Receiver", .vendor = 0x046d, .product = 0xc52b });
+    try std.testing.expectEqual(@as(i32, 10), mouse.accel_speed); // the global option
+    try std.testing.expectEqual(AccelProfile.flat, mouse.accel_profile);
+    try std.testing.expect(mouse.left_handed);
+    try std.testing.expect(mouse.tap_to_click); // not a rule for it
+
+    // The id matches the id only; `type = "mouse"` keeps the rule off a touchpad.
+    const same_id_pad = cfg.pointerSettings(.{ .name = "x", .vendor = 0x046d, .product = 0xc52b, .touchpad = true });
+    try std.testing.expect(!same_id_pad.left_handed);
+    const other = cfg.pointerSettings(.{ .name = "Logitech USB Receiver", .vendor = 0x046d, .product = 0xc52c });
+    try std.testing.expect(!other.left_handed);
+
+    const km = cfg.pointerSettings(.{ .name = "Some Keyboard Mouse Combo" });
+    try std.testing.expect(!km.enabled);
+}
+
+test "pointer(): wrong values and typos are warnings and add no rule" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cfg: Config = .{ .arena = .init(std.testing.allocator) };
+    defer cfg.deinit();
+    try parseText(arena.allocator(), &cfg,
+        \\pointer("a", { accel_speed = 101 })
+        \\pointer("b", { accel_profile = "turbo" })
+        \\pointer("c", { click_method = 3 })
+        \\pointer("d", { type = "tablet" })
+        \\pointer("e", { tap_to_click = "yes" })
+        \\pointer("", { tap_to_click = true })
+        \\pointer("f")
+        \\pointer("g", { tap_to_clik = true })
+        \\pointer("h", { tap_to_click = true })
+    );
+    // 7 refused rules + the typo's warning (that rule is still added).
+    try std.testing.expectEqual(@as(u32, 8), cfg.parse_warnings);
+    try std.testing.expectEqual(@as(usize, 2), cfg.pointer_rules.items.len);
+    try std.testing.expectEqualStrings("g", cfg.pointer_rules.items[0].match);
+    try std.testing.expectEqualStrings("h", cfg.pointer_rules.items[1].match);
+}
+
+test "pointer(): a device id needs four hex digits on both sides" {
+    try std.testing.expect(parseUsbId("046d:c52b") != null);
+    try std.testing.expect(parseUsbId("46d:c52b") == null);
+    try std.testing.expect(parseUsbId("046d:c52") == null);
+    try std.testing.expect(parseUsbId("046g:c52b") == null);
+    try std.testing.expect(parseUsbId("TouchPad") == null);
 }
 
 test "the built-in config names each keyboard and session option once" {
@@ -3220,6 +3478,39 @@ test "themes accept look options only" {
     try std.testing.expect(!themeKey("terminal"));
     try std.testing.expect(!themeKey("min_window_size"));
     try std.testing.expect(!themeKey("not_an_option"));
+}
+
+test "tiled_drag: float by default, reorder when asked, anything else refused" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cfg: Config = .{ .arena = .init(std.testing.allocator) };
+    defer cfg.deinit();
+    try std.testing.expectEqual(TiledDrag.float, cfg.tiled_drag);
+    try parseText(arena.allocator(), &cfg, "tiled_drag = \"reorder\"\n");
+    try std.testing.expectEqual(@as(u32, 0), cfg.parse_warnings);
+    try std.testing.expectEqual(TiledDrag.reorder, cfg.tiled_drag);
+    try parseText(arena.allocator(), &cfg, "tiled_drag = \"swap\"\n");
+    try std.testing.expectEqual(@as(u32, 1), cfg.parse_warnings);
+    try std.testing.expectEqual(TiledDrag.reorder, cfg.tiled_drag);
+}
+
+test "blank_after: an option up to a day, and its timer delay" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cfg: Config = .{ .arena = .init(std.testing.allocator) };
+    defer cfg.deinit();
+    try std.testing.expectEqual(@as(u32, 0), cfg.blank_after); // off by default
+    try parseText(arena.allocator(), &cfg, "blank_after = 300\n");
+    try std.testing.expectEqual(@as(u32, 0), cfg.parse_warnings);
+    try std.testing.expectEqual(@as(u32, 300), cfg.blank_after);
+    try parseText(arena.allocator(), &cfg, "blank_after = 86401\nblank_after = -1\n");
+    try std.testing.expectEqual(@as(u32, 2), cfg.parse_warnings);
+    try std.testing.expectEqual(@as(u32, 300), cfg.blank_after);
+
+    try std.testing.expectEqual(@as(c_int, 300_000), blankDelayMs(300));
+    try std.testing.expectEqual(@as(c_int, 1), blankDelayMs(0));
+    try std.testing.expectEqual(@as(c_int, 86_400_000), blankDelayMs(max_blank_after_s));
+    try std.testing.expectEqual(@as(c_int, 86_400_000), blankDelayMs(4_000_000_000));
 }
 
 test "integer and fraction bounds follow the option" {

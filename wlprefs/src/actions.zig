@@ -58,6 +58,7 @@ pub const simple = [_][]const u8{
     "reload_config",
     "menu_root",
     "menu_windows",
+    "blank_screen",
     "minimize",
     "restore",
     "show_all",

@@ -147,7 +147,11 @@ DockApp windows are the exception to 1: they are moved out of `wm.windows` into 
 States: `idle → requested → running → ending → idle` (`types.OpState`).
 
 - `op_delta` is cumulative since the start. Geometry is always `start + delta`, never `+=`.
-- A tiled window leaves the strip only after being dragged `drag_threshold` pixels.
+- A tiled window is only touched after being dragged `drag_threshold` pixels. Then `tiled_drag` decides: `float` (the
+  default) takes it out of the strip; `reorder` keeps it tiled and puts it where the pointer is, every pass
+  (`workspace.dropTarget` / `dropWindow`, called from `pointer_op.zig`): the outer quarters of a column and the
+  gaps between columns make a new column there, the middle of a column stacks the window into it at the pointer's
+  height. It reads the geometry of the last layout and changes the model only.
 - An operation starts at a pass boundary (`requested → running`) with the window's geometry of that
   moment; if the button is released before then, it is cancelled on the spot.
 - If a window dies during an operation, the state goes `running → ending`, so the pointer is not left

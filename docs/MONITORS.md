@@ -29,6 +29,13 @@ does two things:
   first). They do not wrap around: left of the leftmost monitor is nowhere, and nothing happens.
   Windows moved this way lose their remembered home monitor, like with `move_to_output_next`.
 - **Primary monitor.** New windows, the Dock and the Clip go there unless something else decides.
+- **Mirrored monitors.** Two monitors at the same place and of the same size on the desk (for example
+  `monitor("HDMI-A-1", { x = 0, y = 0 })` next to a first one at `0, 0`) show the same pixels, because the
+  compositor draws the same scene on both. wmaker-wl treats them as one monitor: the primary one (else the
+  first announced) keeps the workspaces, windows, Dock and Clip; the other one is a *mirror*. It stays lit and
+  shows the same picture, but the model ignores it like a switched-off monitor. Its windows move to the
+  leading monitor and remember where they came from; they go back when it is placed elsewhere. This runs
+  with the rules, after the monitors have been quiet for `monitor_settle_ms`. The dump marks it `mirror`.
 - The only connected monitor can never be disabled.
 
 ## Configuration (`config.lua`)
@@ -72,13 +79,29 @@ profiles, the one with the most `needs` wins, then one with `exact`, then the on
 runs **once per set of monitors**, not on every event, so a mode change or a reload does not start it
 again. Misspelled keys produce a warning.
 
+## Screen blanking
+
+```lua
+blank_after = 300                         -- seconds without input until the screens go dark; 0 (default): never
+bind("Super+Ctrl+l", "blank_screen")      -- dark right now
+```
+
+After `blank_after` seconds without keyboard, pointer or touch input every lit monitor is switched off (the
+real output only: it stays on the desk and keeps its windows, so waking up changes no layout). The first input
+switches them on again; input in the half second after a `blank_screen` does not (the release of the key that
+asked for it). A program that holds an idle inhibitor (`zwp_idle_inhibitor_v1`: video players, presentations)
+keeps the screens on; `blank_screen` ignores that, it is a key the user pressed. A monitor that is plugged in
+while the others are dark wakes all of them. While another session owns the screens (VT switch) nothing is
+switched. Locking is a separate matter: `swaylock` or any `ext-session-lock` client does that, this only
+turns the light off. See `power.zig`.
+
 ## Looking at the state
 
 ```
 pkill -USR1 wmaker-wl     # state dump -> $XDG_RUNTIME_DIR/wmaker-wl-state.txt
 ```
 
-For each output the dump shows identity, key (`key=`), `primary` / `disabled` / `[working]`, the rules,
+For each output the dump shows identity, key (`key=`), `primary` / `disabled` / `mirror` / `[working]`, the rules,
 the profile chosen last, and for windows `home=<key>/wsN`. See [DEBUGGING.md](DEBUGGING.md).
 
 ## Not done

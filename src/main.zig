@@ -31,6 +31,11 @@ const Server = @import("server.zig").Server;
 /// `--check` and prints what the filter (WMAKER_LOG, `--log`) lets through.
 pub const std_options: std.Options = .{ .log_level = .debug, .logFn = log_mod.logFn };
 
+/// A panic prints the state of the window manager before the stack trace
+/// (diag.zig `crashPanic`), so that the log of a crashed session says what it
+/// was doing.
+pub const panic = std.debug.FullPanic(diag.crashPanic);
+
 /// Print to stdout (not the log): for the output of options that are meant
 /// to be read or piped.
 fn stdoutPrint(io: std.Io, comptime fmt: []const u8, args: anytype) !void {
@@ -216,6 +221,9 @@ pub fn main(init: std.process.Init) !void {
     wm.dock_windows.init();
     wm.seats.init();
     action.global = wm;
+    // From here a crash reports the model; not after it is freed.
+    diag.watchForCrash(wm);
+    defer diag.watchForCrash(null);
 
     // Bind commands, root menu, window attributes, Dock entries, the look:
     // everything derived from the config. Without this no key bind does

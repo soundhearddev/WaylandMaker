@@ -155,6 +155,8 @@ pub const Protocols = struct {
         if (now -% p.last_activity_ms < activity_gap_ms) return;
         p.last_activity_ms = now;
         p.idle_notifier.notifyActivity(p.server.seat);
+        // Wakes blanked screens, and the blank clock starts again.
+        p.server.power.activity();
     }
 
     fn onNewInhibitor(listener: *wl.Listener(*wlr.IdleInhibitorV1), inhibitor: *wlr.IdleInhibitorV1) void {

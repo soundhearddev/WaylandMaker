@@ -325,6 +325,130 @@ test "moving columns keeps the strip consistent" {
     try check(f);
 }
 
+/// Three single-window columns A B C side by side, 300 px wide with 10 px
+/// gaps, laid out by hand: `dropTarget` reads `Window.target`.
+const Drag3 = struct {
+    a: *types.Window,
+    b: *types.Window,
+    c: *types.Window,
+    strip: *types.Strip,
+
+    fn init(f: *Fixture) !Drag3 {
+        const a = try f.newWindow();
+        const b = try f.newWindow();
+        const c = try f.newWindow();
+        try workspace.placeTiled(&f.wm, f.cur(), a);
+        try workspace.placeTiled(&f.wm, f.cur(), b);
+        try workspace.placeTiled(&f.wm, f.cur(), c);
+        a.target = .{ .x = 0, .y = 0, .w = 300, .h = 600 };
+        b.target = .{ .x = 310, .y = 0, .w = 300, .h = 600 };
+        c.target = .{ .x = 620, .y = 0, .w = 300, .h = 600 };
+        return .{ .a = a, .b = b, .c = c, .strip = &f.cur().strip };
+    }
+
+    fn order(d: Drag3) [3]*types.Window {
+        var out: [3]*types.Window = undefined;
+        var i: usize = 0;
+        var it = d.strip.columns.first();
+        while (it) |col| : (it = types.nextCol(col)) {
+            out[i] = col.windows.first().?;
+            i += 1;
+        }
+        return out;
+    }
+};
+
+test "dragging a tiled window: a quarter of a column or a gap makes a new column there" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const d = try Drag3.init(f);
+
+    // C to the left edge of A: C A B.
+    var drop = workspace.dropTarget(d.strip, d.c, 10, 300);
+    try std.testing.expect(drop == .column and drop.column == null);
+    try std.testing.expect(workspace.dropWindow(&f.wm, d.c, drop));
+    try check(f);
+    try std.testing.expect(d.order()[0] == d.c and d.order()[1] == d.a and d.order()[2] == d.b);
+    try std.testing.expect(d.strip.active.? == d.c.column.?);
+    try std.testing.expectEqual(@as(usize, 3), d.strip.columnCount());
+
+    // A to the right edge of B, the last column. (The targets are laid out
+    // by hand: say where the columns are now, C A B.)
+    d.c.target = .{ .x = 0, .y = 0, .w = 300, .h = 600 };
+    d.a.target = .{ .x = 310, .y = 0, .w = 300, .h = 600 };
+    d.b.target = .{ .x = 620, .y = 0, .w = 300, .h = 600 };
+    drop = workspace.dropTarget(d.strip, d.a, 900, 300);
+    try std.testing.expect(drop == .column and drop.column.? == d.b.column.?);
+    try std.testing.expect(workspace.dropWindow(&f.wm, d.a, drop));
+    try check(f);
+    try std.testing.expect(d.order()[0] == d.c and d.order()[1] == d.b and d.order()[2] == d.a);
+
+    // Left of everything and right of everything.
+    drop = workspace.dropTarget(d.strip, d.a, -50, 300);
+    try std.testing.expect(drop == .column and drop.column == null);
+    drop = workspace.dropTarget(d.strip, d.c, 5000, 300);
+    try std.testing.expect(drop == .column and drop.column.? == d.strip.columns.last().?);
+}
+
+test "dragging a tiled window: the middle of a column stacks it, at the pointer's height" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const d = try Drag3.init(f);
+
+    // B onto the middle of A, below A's middle: A over B in one column.
+    var drop = workspace.dropTarget(d.strip, d.b, 150, 500);
+    try std.testing.expect(drop == .stack and drop.stack.col == d.a.column.? and drop.stack.after.? == d.a);
+    try std.testing.expect(workspace.dropWindow(&f.wm, d.b, drop));
+    try check(f);
+    try std.testing.expectEqual(@as(usize, 2), d.strip.columnCount()); // B's column is gone
+    try std.testing.expect(d.b.column.? == d.a.column.?);
+    try std.testing.expect(types.nextWin(d.a).? == d.b);
+    try std.testing.expect(d.strip.active.? == d.a.column.?);
+    try std.testing.expect(d.a.column.?.focused.? == d.b);
+
+    // Within the column: B to the top (above A's middle).
+    d.a.target = .{ .x = 0, .y = 0, .w = 300, .h = 300 };
+    d.b.target = .{ .x = 0, .y = 310, .w = 300, .h = 290 };
+    drop = workspace.dropTarget(d.strip, d.b, 150, 20);
+    try std.testing.expect(drop == .stack and drop.stack.after == null);
+    try std.testing.expect(workspace.dropWindow(&f.wm, d.b, drop));
+    try check(f);
+    try std.testing.expect(d.a.column.?.windows.first().? == d.b);
+
+    // Out of the stack into a column of its own: B to the right of C.
+    d.b.target = .{ .x = 0, .y = 0, .w = 300, .h = 300 };
+    d.a.target = .{ .x = 0, .y = 310, .w = 300, .h = 290 };
+    drop = workspace.dropTarget(d.strip, d.b, 900, 100);
+    try std.testing.expect(drop == .column);
+    try std.testing.expect(workspace.dropWindow(&f.wm, d.b, drop));
+    try check(f);
+    try std.testing.expectEqual(@as(usize, 3), d.strip.columnCount());
+    try std.testing.expect(d.strip.columns.last().? == d.b.column.?);
+    try std.testing.expectEqual(@as(usize, 1), d.a.column.?.count());
+}
+
+test "dragging a tiled window: a drop where it already is changes nothing" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const d = try Drag3.init(f);
+
+    // On its own column's middle, its edges, the gaps next to it.
+    try std.testing.expect(workspace.dropTarget(d.strip, d.b, 460, 300) == .none);
+    try std.testing.expect(workspace.dropTarget(d.strip, d.b, 315, 300) == .none); // left quarter of B
+    try std.testing.expect(workspace.dropTarget(d.strip, d.b, 605, 300) == .none); // right quarter of B
+    try std.testing.expect(workspace.dropTarget(d.strip, d.b, 305, 300) == .none); // the gap between A and B
+    try std.testing.expect(workspace.dropTarget(d.strip, d.c, 5000, 300) == .none); // right of the last column
+    try std.testing.expect(workspace.dropTarget(d.strip, d.a, -5, 300) == .none); // left of the first one
+    try std.testing.expect(!workspace.dropWindow(&f.wm, d.b, .none));
+    try check(f);
+    try std.testing.expect(d.order()[0] == d.a and d.order()[1] == d.b and d.order()[2] == d.c);
+
+    // A window that is not placed has nowhere to go.
+    const loose = try f.newWindow();
+    try std.testing.expect(workspace.dropTarget(d.strip, loose, 10, 10) == .none);
+    try std.testing.expect(!workspace.dropWindow(&f.wm, loose, .{ .column = null }));
+}
+
 test "consume and expel round trip" {
     const f = try Fixture.init();
     defer f.deinit();
@@ -1775,6 +1899,19 @@ test "menu_root and menu_windows only record a request (the compositor opens the
     try std.testing.expectEqual(types.MenuRequest.root, f.wm.menu_request.?);
     action_mod.run(&f.wm, .menu_windows);
     try std.testing.expectEqual(types.MenuRequest.windows, f.wm.menu_request.?);
+}
+
+test "blank_screen only records a request (the compositor switches the screens off)" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    var cfg = try config.load(std.testing.io, std.testing.allocator);
+    defer cfg.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expect((try action_mod.parse(arena.allocator(), &cfg, "blank_screen")) == .blank_screen);
+    try std.testing.expect(!f.wm.blank_request);
+    action_mod.run(&f.wm, .blank_screen);
+    try std.testing.expect(f.wm.blank_request);
 }
 
 test "set_column_width sets the active column and ends maximize" {

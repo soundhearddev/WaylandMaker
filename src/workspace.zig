@@ -528,6 +528,109 @@ pub fn expelRight(wm: *WindowManager, strip: *Strip) bool {
 }
 
 // ----------------------------------------------------------------------------
+// Dragging a tiled window to another place (`tiled_drag = "reorder"`)
+// ----------------------------------------------------------------------------
+
+/// Where a dragged tiled window would land.
+pub const Drop = union(enum) {
+    /// Nowhere new: it is where the pointer says already.
+    none,
+    /// Into `col`, right after `after` (null: at the top).
+    stack: struct { col: *Column, after: ?*Window },
+    /// Into a new column right after the given one (null: leftmost).
+    column: ?*Column,
+};
+
+/// The horizontal extent of a column as of the last layout: the content
+/// rectangle of its first window that has one.
+fn columnSpan(col: *Column) ?struct { x0: i32, x1: i32 } {
+    var it = col.windows.first();
+    while (it) |w| : (it = types.nextWin(w)) {
+        if (w.target.w > 0) return .{ .x0 = w.target.x, .x1 = w.target.x + w.target.w };
+    }
+    return null;
+}
+
+/// A new column after `after` is a change unless `own`, the column of the
+/// dragged window, holds only that window and `after` leaves it in place.
+fn newColumnDrop(own: *Column, after: ?*Column) Drop {
+    if (own.count() < 2 and (after == own or after == types.prevCol(own))) return .none;
+    return .{ .column = after };
+}
+
+/// Into `col` at the height of `py`: after the last window whose middle is
+/// above it. Dropping into the window's own column at the place it has is
+/// not a change.
+fn stackDrop(col: *Column, win: *Window, py: i32) Drop {
+    var after: ?*Window = null;
+    var it = col.windows.first();
+    while (it) |w| : (it = types.nextWin(w)) {
+        if (w == win) continue;
+        if (w.target.y + @divTrunc(w.target.h, 2) < py) after = w else break;
+    }
+    if (win.column == col and types.prevWin(win) == after) return .none;
+    return .{ .stack = .{ .col = col, .after = after } };
+}
+
+/// Where the dragged tiled window `win` goes when the pointer is at
+/// (`px`, `py`) (layout coordinates, like `Window.target`): the outer quarters
+/// of a column, and the gaps between columns, make a new column there; the
+/// middle of a column stacks the window into it, at the height of the pointer.
+/// Reads the geometry of the last layout, changes nothing.
+pub fn dropTarget(strip: *Strip, win: *Window, px: i32, py: i32) Drop {
+    const own = win.column orelse return .none;
+    var prev: ?*Column = null;
+    var it = strip.columns.first();
+    while (it) |c| : (it = types.nextCol(c)) {
+        const span = columnSpan(c) orelse continue;
+        // Left of this column, or in the gap before it.
+        if (px < span.x0) return newColumnDrop(own, prev);
+        if (px <= span.x1) {
+            const quarter = @divTrunc(span.x1 - span.x0, 4);
+            if (px < span.x0 + quarter) return newColumnDrop(own, prev);
+            if (px > span.x1 - quarter) return newColumnDrop(own, c);
+            return stackDrop(c, win, py);
+        }
+        prev = c;
+    }
+    return newColumnDrop(own, prev);
+}
+
+/// Carry out a `dropTarget`. The window keeps the focus and its column
+/// becomes the active one; a column that is left empty is removed. False
+/// when nothing changed (or a new column could not be allocated: then the
+/// model is as it was).
+pub fn dropWindow(wm: *WindowManager, win: *Window, drop: Drop) bool {
+    const old = win.column orelse return false;
+    const strip = old.strip;
+    switch (drop) {
+        .none => return false,
+        .stack => |s| {
+            const neighbour = types.nextWin(win) orelse types.prevWin(win);
+            if (old.focused == win) old.focused = neighbour;
+            unlink(&win.column_link);
+            insertWindowAfter(s.col, s.after, win);
+            s.col.focused = win;
+            strip.active = s.col;
+            if (old != s.col and old.windows.empty()) destroyColumn(wm, old);
+            return true;
+        },
+        .column => |after| {
+            const new_col = newColumn(wm, strip, old.width) catch return false;
+            const neighbour = types.nextWin(win) orelse types.prevWin(win);
+            if (old.focused == win) old.focused = neighbour;
+            unlink(&win.column_link);
+            insertWindowAfter(new_col, null, win);
+            new_col.focused = win;
+            insertColumnAfter(strip, after, new_col);
+            strip.active = new_col;
+            if (old.windows.empty()) destroyColumn(wm, old);
+            return true;
+        },
+    }
+}
+
+// ----------------------------------------------------------------------------
 // Column width
 // ----------------------------------------------------------------------------
 

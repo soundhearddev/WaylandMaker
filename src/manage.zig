@@ -1567,6 +1567,42 @@ test "dragging a tiled window past the threshold floats it; the button ends it" 
     try testing.expectEqual(types.Mode.floating, w.mode);
 }
 
+test "tiled_drag = reorder: dragging a tiled window moves it between columns and does not float it" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.tiled_drag = .reorder;
+
+    const a = try f.open("a");
+    f.pass();
+    const b = try f.open("b");
+    f.pass();
+    const strip = &a.workspace.?.strip;
+    try testing.expect(strip.columns.first().? == a.column.?);
+
+    const seat = f.wm.seats.first().?;
+    try testing.expect(pointer_op.begin(&f.wm, seat, .move, b));
+    f.pass(); // requested -> running
+    seat.pointer_x = a.target.x + 1; // the left edge of A
+    seat.pointer_y = a.target.y + 5;
+
+    // A small wiggle changes nothing.
+    pointer_op.setDelta(seat, 3, 2);
+    f.pass();
+    try testing.expect(strip.columns.first().? == a.column.?);
+
+    pointer_op.setDelta(seat, -200, 0);
+    f.pass();
+    try testing.expect(strip.columns.first().? == b.column.?);
+    try testing.expectEqual(types.Mode.tiled, b.mode);
+
+    pointer_op.release(seat);
+    f.pass();
+    try testing.expectEqual(types.OpState.idle, seat.op_state);
+    try testing.expectEqual(types.Mode.tiled, b.mode);
+    try testing.expect(strip.columns.first().? == b.column.?);
+}
+
 test "a client's maximize request fills the work area with its column" {
     var f: Fixture = undefined;
     try f.init();
@@ -1726,6 +1762,53 @@ test "an output that is switched off by its rule is not given new windows" {
     f.pass();
     try testing.expect(w.workspace != null);
     try testing.expect(w.workspace.?.output == f.out);
+}
+
+test "two monitors at the same place are one: the mirror keeps no windows, and gets them back when it moves away" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    // Same place and size as the first monitor (1920x1080 at 0,0).
+    const m = try createOutput(&f.wm, @ptrCast(&dummy_byte), f.now);
+    setOutputRect(&f.wm, m, .{ .x = 0, .y = 0, .w = 1920, .h = 1080 }, f.now);
+    setOutputInfo(&f.wm, m, "HDMI-A-1", "Acme", "M2", null, 1, f.now);
+    const w = try f.open("a");
+    f.pass();
+    try workspace.moveToWorkspace(&f.wm, w, &m.workspaces[1]);
+
+    passUntilSettled(&f);
+    try testing.expect(m.mirror);
+    try testing.expect(!f.out.mirror);
+    try testing.expect(!types.liveOutput(m));
+    try testing.expect(types.primaryOutput(&f.wm) == f.out);
+    try testing.expect(w.workspace == &f.out.workspaces[1]);
+    try testing.expect(w.home.isSet());
+
+    // It is put somewhere else: a screen of its own again, the window goes back.
+    setOutputRect(&f.wm, m, .{ .x = 1920, .y = 0, .w = 1920, .h = 1080 }, f.now);
+    passUntilSettled(&f);
+    try testing.expect(!m.mirror);
+    try testing.expect(types.liveOutput(m));
+    try testing.expect(w.workspace == &m.workspaces[1]);
+    try testing.expect(!w.home.isSet());
+}
+
+test "of two mirrored monitors the primary one leads" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    const m = try createOutput(&f.wm, @ptrCast(&dummy_byte), f.now);
+    setOutputRect(&f.wm, m, .{ .x = 0, .y = 0, .w = 1920, .h = 1080 }, f.now);
+    setOutputInfo(&f.wm, m, "HDMI-A-1", "Acme", "M2", null, 1, f.now);
+    var rules = [_]model.monitors.Rule{.{ .match = "HDMI-A-1", .primary = true }};
+    f.wm.monitors.rules = &rules;
+
+    passUntilSettled(&f);
+    try testing.expect(!m.mirror);
+    try testing.expect(f.out.mirror);
+    try testing.expect(types.primaryOutput(&f.wm) == m);
 }
 
 // ---- DockApps and the Dock through the pass (dockhost.zig) -----------------------------

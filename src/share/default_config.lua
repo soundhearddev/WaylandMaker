@@ -21,6 +21,7 @@ focus_new_windows = true         -- a new window takes the keyboard focus (false
 -- ---- external monitors ------------------------------------------------------
 output_order = "position"        -- position (left to right) | connection: order of focus_output_next/prev
 monitor_settle_ms = 400          -- a change of the monitors counts after this many ms without another one
+blank_after = 0                  -- seconds without input until the screens switch off (0: never); input wakes them, an idle inhibitor (video) keeps them on
 -- A monitor is named by its connector ("DP-1"), by "make model" or by a part
 -- of its description; "*" means every monitor. The most specific rule wins.
 --   monitor("DP-1", { primary = true, workspaces = 6, start_workspace = 1 })
@@ -99,7 +100,8 @@ dynamic_workspaces = false       -- always one empty workspace at the end, empty
 -- at run time, and `workspace 7` creates workspace 7 if it does not exist yet (up to 16).
 
 -- ---- floating / mouse -------------------------------------------------------
-drag_threshold = 24              -- px a tiled window is dragged before it floats
+drag_threshold = 24              -- px a tiled window is dragged before it floats (or is reordered)
+tiled_drag = "float"             -- float | reorder: Super+LMB on a tiled window floats it, or moves it between/into columns
 floating_size = 0.6              -- default size of a fresh floating window
 mouse_mod = "Super"                -- Super+LMB moves, Super+RMB resizes
 focus_follows_mouse = false
@@ -191,6 +193,14 @@ accel_profile = "default"        -- "flat" (1:1) | "adaptive" | "default" (what 
 click_method = "default"         -- touchpad: "button_areas" | "clickfinger" | "default"
 left_handed = false              -- swap the left and the right button
 repeat_binds = true              -- false: a bind fires once per press, however long it is held
+-- The same settings for single devices. A device is named by part of its name
+-- (see `libinput list-devices`), by its USB id `vvvv:pppp`, or `*`; `type` is
+-- "touchpad" or "mouse"; `enabled = false` turns the device off. Rules apply in
+-- order, a later one wins, and what a rule leaves out stays as set above.
+--   pointer("TouchPad", { tap_to_click = true, natural_scroll = true })
+--   pointer("046d:c52b", { accel_profile = "flat", accel_speed = -20 })
+--   pointer("*", { type = "mouse", natural_scroll = false })
+--   pointer("Logitech", { left_handed = true })
 
 -- The keymap of the keyboards. Empty = not set: then XKB_DEFAULT_LAYOUT & co,
 -- then the system's own setting (/etc/default/keyboard, 00-keyboard.conf,
@@ -298,6 +308,7 @@ bind("Super+q", "close")
 bind("Super+Shift+e", "exit")
 bind("Super+Shift+r", "reload_config")   -- re-read config.lua (same as pkill -HUP wmaker-wl)
 bind("Menu", "menu_root")                      -- the root menu at the pointer (right click on the desktop)
+-- bind("Super+Ctrl+l", "blank_screen")  -- switch the screens off now (input wakes them; see blank_after)
 bind("Super+Menu", "menu_windows")              -- the window list (middle click on the desktop)
 bind("Super+t", "toggle_floating")
 bind("Super+f", "toggle_fullscreen")

@@ -347,6 +347,11 @@ pub const Output = struct {
     /// A `monitor()` rule switched it off: it is ignored like a screen that is
     /// not there (see `liveOutput`), but stays known.
     disabled: bool = false,
+    /// It shows the same pixels as another output (same place and size on the
+    /// desk, see `outputs.updateMirrors`). The other one carries the windows,
+    /// the Dock and the Clip; this one stays lit and shows them too, but is
+    /// ignored by the model like a screen that is switched off.
+    mirror: bool = false,
     /// A `monitor()` rule made it the primary one (see `primaryOutput`).
     primary: bool = false,
     /// Its rule has been applied for this connection (output.settleOutput).
@@ -564,6 +569,9 @@ pub const WindowManager = struct {
     /// A bind asked for a menu (`menu_root`, `menu_windows`); the compositor
     /// opens it after the pass and clears this.
     menu_request: ?MenuRequest = null,
+    /// The `blank_screen` command asked for the screens to be switched off;
+    /// the compositor does it after the pass and clears this.
+    blank_request: bool = false,
     /// Bumped by every (re)load of the configuration (boot.loadModel). The
     /// compositor compares it with the one it last applied to its devices
     /// (keyboard repeat) and applies the config again when it differs.
@@ -656,6 +664,10 @@ pub const Command = union(enum) {
     /// right and middle click on the desktop, as a key).
     menu_root,
     menu_windows,
+
+    /// Switch the screens off now (what `blank_after` does after a while of
+    /// silence); the next input switches them on. See power.zig.
+    blank_screen,
 
     /// Window Maker's miniaturize / hide. See workspace.minimize.
     minimize,
@@ -753,10 +765,10 @@ pub fn nextDockWindow(w: *Window, wm: *WindowManager) ?*Window {
     return @fieldParentPtr("link", n);
 }
 
-/// An output windows can be put on: there, sized, and not switched off by a
-/// `monitor()` rule.
+/// An output windows can be put on: there, sized, not switched off by a
+/// `monitor()` rule and not a mirror of another output.
 pub fn liveOutput(o: *const Output) bool {
-    return !o.removed and !o.disabled and o.ready();
+    return !o.removed and !o.disabled and !o.mirror and o.ready();
 }
 
 /// The output the user is working on: `wm.active_output` while it exists,

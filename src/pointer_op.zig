@@ -130,6 +130,10 @@ fn applyOne(wm: *WindowManager, seat: *Seat) void {
     switch (seat.op) {
         .none => {},
         .move => {
+            if (w.mode == .tiled and wm.cfg.tiled_drag == .reorder) {
+                reorder(wm, seat, w);
+                return;
+            }
             if (!detach(wm, seat, w)) return;
             w.float_rect.x = seat.op_start_rect.x + seat.op_dx;
             w.float_rect.y = seat.op_start_rect.y + seat.op_dy;
@@ -156,6 +160,20 @@ fn detach(wm: *WindowManager, seat: *Seat, w: *Window) bool {
     seat.op_detached = true;
     workspace.activate(w);
     return true;
+}
+
+/// `tiled_drag = "reorder"`: a tiled window follows the pointer through the
+/// strip. After `drag_threshold` pixels (a plain click with the mouse
+/// modifier changes nothing) it is put where the pointer is, every pass, so
+/// the strip makes room while you drag.
+fn reorder(wm: *WindowManager, seat: *Seat, w: *Window) void {
+    if (!seat.op_detached) {
+        if (@abs(seat.op_dx) + @abs(seat.op_dy) < wm.cfg.drag_threshold) return;
+        seat.op_detached = true;
+    }
+    const ws = w.workspace orelse return;
+    const drop = workspace.dropTarget(&ws.strip, w, seat.pointer_x, seat.pointer_y);
+    if (workspace.dropWindow(wm, w, drop)) wm.follow_request = true;
 }
 
 /// New content rect for a resize, from the start rect and the cumulative delta.

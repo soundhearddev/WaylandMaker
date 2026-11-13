@@ -9,7 +9,10 @@
       (`monitor(..., { primary = true })`).
 - [ ] **Several seats.** Menu and Dock belong to the first bound `wl_seat`; other seats get no pointer and
       no keyboard for the menu.
-- [ ] **Drag-reordering of columns.** Dragging a tiled window makes it float.
+- [x] **Drag-reordering of columns.** `tiled_drag = "reorder"` (default `"float"`, the old behaviour): dragging a tiled window with
+      `mouse_mod`+left button moves it between columns or into a column, live (`workspace.dropTarget`, `dropWindow`;
+      model tests only, not run with a real pointer). Still open: dropping onto another workspace or output, and a
+      marker that shows where it will land.
 - [ ] **Save session** (`SAVE_SESSION`: windows, workspaces, columns). Only worthwhile if programs can be
       recognised and started again, which needs an `app_id` to start-command mapping first. The Dock
       entries already have the pieces for that.
@@ -18,7 +21,9 @@
       (`pkill -HUP wmaker-wl`) covers the main need, new config without restarting the session.
 - [ ] **Window menus** (the root menu and the window list are done): they need the title bars, see [TODO wlroots.md](TODO%20wlroots.md).
 
-- [ ] Detect mirrored monitors (`monitors.mirrored` exists) and treat them as one.
+- [x] Detect mirrored monitors and treat them as one (`outputs.updateMirrors`, `Output.mirror`, see [MONITORS.md](MONITORS.md);
+      tested on the model only). Still open: layer-shell panels that sit on the mirror output are not merged with those
+      of the leading one.
 - [ ] `wlr-output-management` (kanshi, wlr-randr). Done without it: `monitor()` rules set `mode`, `scale`, `x`/`y` and on/off directly (`output.zig`, not run). Still to do: the protocol, instead of only running
       an external command (kanshi, wlr-randr) from `monitor_profile`.
 - [ ] Test hotplug against real plugging and unplugging. The model side is tested
@@ -52,9 +57,10 @@
 - [ ] **Try the session for real**: from GDM, SDDM, greetd and ly, and from a TTY. With and without
       systemd (`WMAKER_NO_SYSTEMD=1`), with elogind and seatd. Check that `graphical-session.target`
       comes up, that `READY=1` arrives, and that `wmaker-wl-shutdown.target` stops what it should.
-- [ ] A **crash** ends the whole session. At least write the last log lines and a state dump to
-      `session.log` before dying, and show a short message on the TTY.
-      *Partly done: `wmaker-wl-session` logs the exit status (and the last journal lines under systemd) and prints a message on the terminal. A state dump from the dying process itself is still missing.*
+- [x] A **crash** ends the whole session. `wmaker-wl-session` logs the exit status (and the last journal lines under
+      systemd) and prints a message on the terminal; a Zig panic now also prints the state dump (with the last 80
+      log lines) to stderr, i.e. into `session.log` or the journal, before the stack trace (`diag.crashPanic`;
+      not run). A crash inside wlroots or libc (SIGSEGV, `abort`) still leaves no dump.
 - [ ] **Packages**: `flake.nix` and `manifest.scm` are development shells only. Add a Nix package
       and NixOS module (`services.displayManager.sessionPackages`), a Guix package
 
@@ -77,6 +83,7 @@
 
 - [ ] Better live config reload: `environment` changes (including `XKB_DEFAULT_*`) need a new session.
       *Done: a reload re-creates the keymap when a `keyboard_*` option changed.*
-- [ ] libinput: the options (`accel_speed`, `accel_profile`, `click_method`, `left_handed`, `disable_while_typing`) are global;
-      per-device settings (by name/vendor) are still open.
-      *Done: a config reload applies the settings to devices that are already there.*
+- [x] libinput: per-device settings with `pointer("name | vvvv:pppp | *", { type, enabled, tap_to_click, natural_scroll,
+      disable_while_typing, accel_speed, accel_profile, click_method, left_handed })` in config.lua (`config.zig`
+      `PointerRule`, `Config.pointerSettings`, applied in `libinput.zig`; not run). A config reload applies the
+      settings to devices that are already there.
