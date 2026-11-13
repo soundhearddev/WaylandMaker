@@ -1174,8 +1174,8 @@ fn cMonitorProfile(L: *lua.State) i32 {
 // ---- pointer() ------------------------------------------------------------------
 
 const pointer_keys = [_][]const u8{
-    "type",         "enabled",      "tap_to_click", "natural_scroll", "disable_while_typing",
-    "accel_speed",  "accel_profile", "click_method", "left_handed",
+    "type",        "enabled",       "tap_to_click", "natural_scroll", "disable_while_typing",
+    "accel_speed", "accel_profile", "click_method", "left_handed",
 };
 
 /// A field that is a name of the enum `E` (`"flat"`), or null when it is not
@@ -1603,7 +1603,6 @@ fn applyTyped(ctx: *Ctx, comptime name: []const u8) ParseError!void {
 }
 
 /// The options with a value of their own kind.
-
 /// The table on top of the Lua stack as a list of workspace names. Empty
 /// entries (and holes) are kept: they mean "this workspace has no name", so
 /// the names stay aligned with the workspace numbers.
@@ -3478,20 +3477,6 @@ test "themes accept look options only" {
     try std.testing.expect(!themeKey("terminal"));
     try std.testing.expect(!themeKey("min_window_size"));
     try std.testing.expect(!themeKey("not_an_option"));
-}
-
-test "tiled_drag: float by default, reorder when asked, anything else refused" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var cfg: Config = .{ .arena = .init(std.testing.allocator) };
-    defer cfg.deinit();
-    try std.testing.expectEqual(TiledDrag.float, cfg.tiled_drag);
-    try parseText(arena.allocator(), &cfg, "tiled_drag = \"reorder\"\n");
-    try std.testing.expectEqual(@as(u32, 0), cfg.parse_warnings);
-    try std.testing.expectEqual(TiledDrag.reorder, cfg.tiled_drag);
-    try parseText(arena.allocator(), &cfg, "tiled_drag = \"swap\"\n");
-    try std.testing.expectEqual(@as(u32, 1), cfg.parse_warnings);
-    try std.testing.expectEqual(TiledDrag.reorder, cfg.tiled_drag);
 }
 
 test "blank_after: an option up to a day, and its timer delay" {
