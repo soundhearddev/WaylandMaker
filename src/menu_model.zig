@@ -9,6 +9,20 @@
 // The look and the arithmetic are Window Maker's, ported from the river-era
 // ui (attic/ui.zig): a title bar of 22 px, rows of 20 px, a submenu opening
 // at the row that asked for it, a menu taller than its output scrolling.
+//
+// What it adds on top of that:
+//
+//   * `OPEN_MENU` entries are expanded when their row is first shown, not when
+//     the menu opens: opening the root menu never reads a directory.
+//   * The keyboard: Up/Down step over the rows (without opening submenus on
+//     the way), Right/Enter open a submenu and light its first row, Left
+//     closes it, Home/End/PageUp/PageDown jump, a letter jumps to the next
+//     row that starts with it.
+//   * Press, drag and release on a row acts (as Window Maker does), once the
+//     pointer has moved after the menu opened.
+//   * Rows can be ticked (`checked`) and separated (`SEPARATOR`).
+//   * `openCustom`: a menu made of `SpecItem`s, for the Dock's tile menus
+//     (dock_menu.zig). Choosing a row gives `Effect.custom` with its id.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -30,7 +44,10 @@ const max_rows: usize = 500;
 /// Cap for one label: a single absurd string must not make a huge buffer.
 const max_label_bytes: usize = 256;
 /// How deep OPEN_MENU may nest (a menu file that opens a menu file ...).
-const max_expand_depth: u32 = 4;
+const max_expand_depth: u8 = 4;
+/// The pointer has to move this far (in pixels, |dx| + |dy|) from where the
+/// menu opened before a button release counts as "let go on a row".
+const drag_slack: u32 = 8;
 /// Rows a mouse wheel notch scrolls a long menu.
 pub const wheel_rows: i32 = 3;
 
@@ -40,16 +57,51 @@ pub const Kind = union(enum) {
     builtin: wm_menu.Builtin,
     /// Index into `Menu.levels`; built together with its parent.
     submenu: usize,
+    /// An `OPEN_MENU` that has not been expanded yet. The first time the row
+    /// is shown it becomes a `submenu` (or, if there is nothing to show, a
+    /// disabled `none`).
+    lazy: Lazy,
     focus_window: *types.Window,
     goto_workspace: u32,
+    /// A row of a `SpecItem` menu: its id.
+    custom: u32,
+    /// A line between two groups of rows.
+    separator,
     none,
+};
+
+/// The source of an `OPEN_MENU` row, kept until the row is shown.
+pub const Lazy = struct {
+    spec: []const u8,
+    title: []const u8,
 };
 
 pub const Row = struct {
     label: [:0]const u8,
     shortcut: ?[:0]const u8 = null,
     enabled: bool = true,
+    /// Drawn with a mark in front of the label.
+    checked: bool = false,
     kind: Kind,
+
+    pub fn isSub(r: Row) bool {
+        return switch (r.kind) {
+            .submenu, .lazy => true,
+            else => false,
+        };
+    }
+};
+
+/// One row of a menu that does not come from a menu file (`Menu.openCustom`).
+pub const SpecItem = struct {
+    label: []const u8 = "",
+    /// Handed back in `Effect.custom` when the row is chosen.
+    id: u32 = 0,
+    enabled: bool = true,
+    checked: bool = false,
+    separator: bool = false,
+    /// Not empty: the row opens a submenu of these rows, titled with `label`.
+    sub: []const SpecItem = &.{},
 };
 
 pub const Level = struct {
@@ -70,6 +122,8 @@ pub const Level = struct {
     open: bool = false,
     /// Needs drawing again.
     dirty: bool = true,
+    /// How many `OPEN_MENU` expansions lie between this level and the root.
+    depth: u8 = 0,
 };
 
 /// What a click or a key asks the compositor to do. The menu has closed
@@ -82,9 +136,25 @@ pub const Effect = union(enum) {
     builtin: wm_menu.Builtin,
     focus_window: *types.Window,
     goto_workspace: u32,
+    /// The id of a `SpecItem` row.
+    custom: u32,
 };
 
-pub const Key = enum { up, down, left, right, enter, escape };
+pub const Key = union(enum) {
+    up,
+    down,
+    left,
+    right,
+    enter,
+    escape,
+    home,
+    end,
+    page_up,
+    page_down,
+    /// A letter or digit typed (lower case): jump to the next row that
+    /// starts with it.
+    char: u8,
+};
 
 pub const Menu = struct {
     gpa: Allocator,
@@ -95,7 +165,14 @@ pub const Menu = struct {
     bounds: types.Rect = .{},
     /// `menu_submenu_align = left`: the left side is tried first.
     left_first: bool = false,
-    expand_depth: u32 = 0,
+    /// What `OPEN_MENU` rows are built with when they are first shown; null
+    /// for a menu that has none (`openCustom`).
+    wm: ?*types.WindowManager = null,
+    /// Where the menu opened, and whether the pointer has moved away from
+    /// there since (a button released on a row then acts).
+    open_x: i32 = 0,
+    open_y: i32 = 0,
+    dragged: bool = false,
 
     pub fn init(gpa: Allocator) Menu {
         return .{ .gpa = gpa, .arena = .init(gpa) };
@@ -114,7 +191,8 @@ pub const Menu = struct {
     pub fn close(m: *Menu) void {
         m.levels.clearRetainingCapacity();
         _ = m.arena.reset(.retain_capacity);
-        m.expand_depth = 0;
+        m.wm = null;
+        m.dragged = false;
     }
 
     // ---- opening ---------------------------------------------------------------
@@ -125,7 +203,8 @@ pub const Menu = struct {
         m.close();
         errdefer m.close();
         m.left_first = wm.cfg.menu_submenu_align == .left;
-        const top = try m.buildLevel(wm, root);
+        m.wm = wm;
+        const top = try m.buildLevel(wm, root, 0);
         m.show(top, bounds, x, y);
     }
 
@@ -134,12 +213,34 @@ pub const Menu = struct {
         m.close();
         errdefer m.close();
         m.left_first = wm.cfg.menu_submenu_align == .left;
+        m.wm = wm;
         const top = try m.buildWindowLevel(wm);
+        m.show(top, bounds, x, y);
+    }
+
+    /// A menu of `items` at the pointer (the Dock's tile menus). The rows and
+    /// their labels are copied: `items` may go away at once.
+    pub fn openCustom(
+        m: *Menu,
+        bounds: types.Rect,
+        left_first: bool,
+        x: i32,
+        y: i32,
+        title: []const u8,
+        items: []const SpecItem,
+    ) !void {
+        m.close();
+        errdefer m.close();
+        m.left_first = left_first;
+        const top = try m.buildSpecLevel(title, items);
         m.show(top, bounds, x, y);
     }
 
     fn show(m: *Menu, top: usize, bounds: types.Rect, x: i32, y: i32) void {
         m.bounds = bounds;
+        m.open_x = x;
+        m.open_y = y;
+        m.dragged = false;
         const lvl = &m.levels.items[top];
         fitToBounds(lvl, bounds);
         // Window Maker puts the title bar's middle at the pointer.
@@ -160,7 +261,7 @@ pub const Menu = struct {
         return m.a().dupeZ(u8, clipUtf8(s, max_label_bytes));
     }
 
-    fn buildLevel(m: *Menu, wm: *types.WindowManager, menu: *const wm_menu.Menu) Allocator.Error!usize {
+    fn buildLevel(m: *Menu, wm: *types.WindowManager, menu: *const wm_menu.Menu, depth: u8) Allocator.Error!usize {
         const me = m.levels.items.len;
         // Reserve our slot first so that children get larger indices.
         try m.levels.append(m.gpa, undefined);
@@ -172,7 +273,7 @@ pub const Menu = struct {
             const shortcut: ?[:0]const u8 = if (it.shortcut) |s| try m.zdup(s) else null;
             switch (it.action) {
                 .submenu => |sub| {
-                    const child = try m.buildLevel(wm, sub);
+                    const child = try m.buildLevel(wm, sub, depth);
                     try rows.append(m.a(), .{ .label = label, .kind = .{ .submenu = child } });
                 },
                 .exec => |c| try rows.append(m.a(), .{ .label = label, .shortcut = shortcut, .kind = .{ .exec = try m.a().dupe(u8, c) } }),
@@ -192,26 +293,81 @@ pub const Menu = struct {
                     },
                     else => try rows.append(m.a(), .{ .label = label, .shortcut = shortcut, .enabled = it.enabled(), .kind = .{ .builtin = b } }),
                 },
+                // Not read now: a directory is listed when its row is shown, so
+                // opening the menu never touches the disk (see `childOf`).
                 .open_menu => |spec| {
-                    // Built now, so a directory listing is never stale.
-                    var made = false;
-                    if (m.expand_depth < max_expand_depth) {
-                        m.expand_depth += 1;
-                        defer m.expand_depth -= 1;
-                        if (fsmenu.expand(m.a(), spec, it.label)) |sub| {
-                            const child = try m.buildLevel(wm, sub);
-                            try rows.append(m.a(), .{ .label = label, .kind = .{ .submenu = child } });
-                            made = true;
-                        }
+                    if (depth < max_expand_depth) {
+                        try rows.append(m.a(), .{ .label = label, .kind = .{ .lazy = .{
+                            .spec = try m.a().dupe(u8, spec),
+                            .title = try m.a().dupe(u8, clipUtf8(it.label, max_label_bytes)),
+                        } } });
+                    } else {
+                        try rows.append(m.a(), .{ .label = label, .enabled = false, .kind = .none });
                     }
-                    if (!made) try rows.append(m.a(), .{ .label = label, .enabled = false, .kind = .none });
                 },
+                .separator => try rows.append(m.a(), .{ .label = "", .enabled = false, .kind = .separator }),
                 .unknown => try rows.append(m.a(), .{ .label = label, .enabled = false, .kind = .none }),
             }
         }
-        m.levels.items[me] = .{ .title = try m.zdup(menu.title), .rows = try rows.toOwnedSlice(m.a()) };
+        m.levels.items[me] = .{ .title = try m.zdup(menu.title), .rows = try rows.toOwnedSlice(m.a()), .depth = depth };
         measure(&m.levels.items[me]);
         return me;
+    }
+
+    /// A level for a `SpecItem` menu (submenus are built with it).
+    fn buildSpecLevel(m: *Menu, title: []const u8, items: []const SpecItem) Allocator.Error!usize {
+        const me = m.levels.items.len;
+        try m.levels.append(m.gpa, undefined);
+        var rows: std.ArrayList(Row) = .empty;
+        for (items) |it| {
+            if (rows.items.len >= max_rows) break;
+            if (it.separator) {
+                try rows.append(m.a(), .{ .label = "", .enabled = false, .kind = .separator });
+                continue;
+            }
+            const label = try m.zdup(it.label);
+            if (it.sub.len > 0) {
+                const child = try m.buildSpecLevel(it.label, it.sub);
+                try rows.append(m.a(), .{ .label = label, .enabled = it.enabled, .kind = .{ .submenu = child } });
+            } else {
+                try rows.append(m.a(), .{ .label = label, .enabled = it.enabled, .checked = it.checked, .kind = .{ .custom = it.id } });
+            }
+        }
+        m.levels.items[me] = .{ .title = try m.zdup(title), .rows = try rows.toOwnedSlice(m.a()) };
+        measure(&m.levels.items[me]);
+        return me;
+    }
+
+    /// The level that row `idx` of level `li` opens, built now if it is an
+    /// `OPEN_MENU` that was not expanded yet. Null: the row opens nothing (a
+    /// row that turns out to have nothing behind it becomes disabled).
+    fn childOf(m: *Menu, li: usize, idx: usize) ?usize {
+        // `rows` lives in the arena: the pointer stays good when `levels`
+        // grows below.
+        const row = &m.levels.items[li].rows[idx];
+        switch (row.kind) {
+            .submenu => |c| return c,
+            .lazy => |lz| {
+                const depth = m.levels.items[li].depth + 1;
+                const mark = m.levels.items.len;
+                const built: ?usize = blk: {
+                    const wm = m.wm orelse break :blk null;
+                    const sub = fsmenu.expand(m.a(), lz.spec, lz.title) orelse break :blk null;
+                    break :blk m.buildLevel(wm, sub, depth) catch null;
+                };
+                if (built) |c| {
+                    row.kind = .{ .submenu = c };
+                    return c;
+                }
+                // Out of memory half way leaves slots that were never filled.
+                m.levels.shrinkRetainingCapacity(mark);
+                row.enabled = false;
+                row.kind = .none;
+                m.levels.items[li].dirty = true;
+                return null;
+            },
+            else => return null,
+        }
     }
 
     fn buildWorkspaceLevel(m: *Menu, wm: *types.WindowManager) Allocator.Error!usize {
@@ -312,12 +468,25 @@ pub const Menu = struct {
 
     /// The pointer moved. Returns whether anything has to be drawn again.
     pub fn pointerMotion(m: *Menu, x: i32, y: i32) bool {
+        if (!m.dragged and @abs(x - m.open_x) + @abs(y - m.open_y) >= drag_slack) m.dragged = true;
         const li = m.levelAt(x, y) orelse return false;
         const lvl = &m.levels.items[li];
         const row = rowAt(lvl, y - lvl.y);
         // Over the title bar or a disabled row: the lit row stays as it was.
         if (row == null) return false;
-        return m.setHover(li, row);
+        return m.setHover(li, row, true);
+    }
+
+    /// A button went up at a global point. After a drag (the pointer moved
+    /// since the menu opened) that is a choice, as in Window Maker: press the
+    /// button on the desktop, move to a row, let go. Without a drag it is
+    /// the end of the click that opened the menu and does nothing.
+    pub fn release(m: *Menu, x: i32, y: i32) Effect {
+        if (!m.dragged) return .none;
+        const li = m.levelAt(x, y) orelse return .none;
+        const lvl = &m.levels.items[li];
+        const row = rowAt(lvl, y - lvl.y) orelse return .none;
+        return m.activate(li, row);
     }
 
     /// A button went down at a global point. A click outside every level
@@ -335,7 +504,6 @@ pub const Menu = struct {
 
     pub fn key(m: *Menu, k: Key) Effect {
         const li = m.deepestOpen() orelse return .none;
-        const lvl = &m.levels.items[li];
         switch (k) {
             .escape => {
                 m.close();
@@ -343,8 +511,24 @@ pub const Menu = struct {
             },
             .up => m.stepHover(li, -1),
             .down => m.stepHover(li, 1),
-            .right, .enter => if (lvl.hover) |i| return m.activate(li, i),
-            .left => if (lvl.parent != null) m.closeLevel(li),
+            .home => m.hoverEdge(li, true),
+            .end => m.hoverEdge(li, false),
+            .page_up => m.stepPage(li, -1),
+            .page_down => m.stepPage(li, 1),
+            .left => if (m.levels.items[li].parent != null) m.closeLevel(li),
+            // Right only goes into a submenu: it must not run a plain row.
+            .right => if (m.levels.items[li].hover) |i| {
+                if (m.levels.items[li].rows[i].isSub()) m.openByKey(li, i);
+            },
+            .enter => if (m.levels.items[li].hover) |i| {
+                if (!m.levels.items[li].rows[i].enabled) return .none;
+                if (m.levels.items[li].rows[i].isSub()) {
+                    m.openByKey(li, i);
+                    return .none;
+                }
+                return m.activate(li, i);
+            },
+            .char => |c| m.jumpTo(li, c),
         }
         return .none;
     }
@@ -363,10 +547,7 @@ pub const Menu = struct {
         // The row under the pointer is another one now.
         m.closeChildrenOf(li);
         lvl.hover = rowAt(lvl, y - lvl.y);
-        if (lvl.hover) |h| switch (lvl.rows[h].kind) {
-            .submenu => |child| m.openChild(li, h, child),
-            else => {},
-        };
+        if (lvl.hover) |h| _ = m.openRow(li, h);
         return true;
     }
 
@@ -378,18 +559,34 @@ pub const Menu = struct {
         return best;
     }
 
-    fn setHover(m: *Menu, li: usize, idx: ?usize) bool {
-        const lvl = &m.levels.items[li];
-        if (lvl.hover == idx) return false;
-        lvl.hover = idx;
-        lvl.dirty = true;
+    /// Light row `idx` (or none). `open_sub`: if it is a submenu row, open it
+    /// (the pointer does; the keyboard does not, or it could never step past
+    /// a submenu row).
+    fn setHover(m: *Menu, li: usize, idx: ?usize, open_sub: bool) bool {
+        if (m.levels.items[li].hover == idx) return false;
+        m.levels.items[li].hover = idx;
+        m.levels.items[li].dirty = true;
         // Hovering another row closes what this level had opened.
         m.closeChildrenOf(li);
-        if (idx) |i| switch (lvl.rows[i].kind) {
-            .submenu => |child| m.openChild(li, i, child),
-            else => {},
+        if (open_sub) if (idx) |i| {
+            _ = m.openRow(li, i);
         };
         return true;
+    }
+
+    /// Open the submenu of a row, if it has one. True if it is open now.
+    fn openRow(m: *Menu, li: usize, row: usize) bool {
+        if (!m.levels.items[li].rows[row].isSub()) return false;
+        const child = m.childOf(li, row) orelse return false;
+        m.openChild(li, row, child);
+        return true;
+    }
+
+    /// Right or Enter on a submenu row: open it and light its first row.
+    fn openByKey(m: *Menu, li: usize, row: usize) void {
+        m.closeChildrenOf(li);
+        if (!m.openRow(li, row)) return;
+        if (m.childOf(li, row)) |child| m.stepHover(child, 1);
     }
 
     fn stepHover(m: *Menu, li: usize, dir: i32) void {
@@ -402,9 +599,59 @@ pub const Menu = struct {
             i = @mod(i + dir, n);
             if (lvl.rows[@intCast(i)].enabled) {
                 ensureVisible(lvl, @intCast(i));
-                _ = m.setHover(li, @intCast(i));
+                _ = m.setHover(li, @intCast(i), false);
                 return;
             }
+        }
+    }
+
+    /// Home / End: the first or the last row that can be chosen.
+    fn hoverEdge(m: *Menu, li: usize, first: bool) void {
+        const lvl = &m.levels.items[li];
+        const n = lvl.rows.len;
+        var k: usize = 0;
+        while (k < n) : (k += 1) {
+            const i = if (first) k else n - 1 - k;
+            if (!lvl.rows[i].enabled) continue;
+            ensureVisible(lvl, i);
+            _ = m.setHover(li, i, false);
+            return;
+        }
+    }
+
+    /// PageUp / PageDown: a screenful of rows, without wrapping round.
+    fn stepPage(m: *Menu, li: usize, dir: i32) void {
+        const lvl = &m.levels.items[li];
+        const n: i32 = @intCast(lvl.rows.len);
+        if (n == 0) return;
+        const cur: i32 = if (lvl.hover) |h| @intCast(h) else {
+            m.hoverEdge(li, dir > 0);
+            return;
+        };
+        const page: i32 = @max(1, @as(i32, @intCast(shown(lvl))) - 1);
+        var target = std.math.clamp(cur + dir * page, 0, n - 1);
+        // Land on a row that can be chosen: look back towards where we were.
+        while (target != cur and !lvl.rows[@intCast(target)].enabled) target -= dir;
+        if (target == cur) return;
+        ensureVisible(lvl, @intCast(target));
+        _ = m.setHover(li, @intCast(target), false);
+    }
+
+    /// A letter typed: the next row (after the lit one, wrapping) whose label
+    /// starts with it.
+    fn jumpTo(m: *Menu, li: usize, c: u8) void {
+        const lvl = &m.levels.items[li];
+        const n = lvl.rows.len;
+        if (n == 0) return;
+        const start: usize = if (lvl.hover) |h| h + 1 else 0;
+        var k: usize = 0;
+        while (k < n) : (k += 1) {
+            const i = (start + k) % n;
+            const r = lvl.rows[i];
+            if (!r.enabled or firstChar(r.label) != c) continue;
+            ensureVisible(lvl, i);
+            _ = m.setHover(li, i, false);
+            return;
         }
     }
 
@@ -450,17 +697,18 @@ pub const Menu = struct {
         const row = m.levels.items[li].rows[idx];
         if (!row.enabled) return .none;
         const effect: Effect = switch (row.kind) {
-            .submenu => |child| {
+            .submenu, .lazy => {
                 m.closeChildrenOf(li);
-                m.openChild(li, idx, child);
+                _ = m.openRow(li, idx);
                 return .none;
             },
             .exec => |c| .{ .exec = c },
             .shexec => |c| .{ .shexec = c },
             .focus_window => |w| .{ .focus_window = w },
             .goto_workspace => |i| .{ .goto_workspace = i },
+            .custom => |id| .{ .custom = id },
             .builtin => |b| .{ .builtin = b },
-            .none => return .none,
+            .separator, .none => return .none,
         };
         // The effect's strings live in the arena: copy what the caller needs
         // before it calls `close` (the compositor runs it first, then closes).
@@ -480,7 +728,7 @@ pub fn measure(lvl: *Level) void {
     for (lvl.rows) |r| {
         var rw = gfx.measureText(r.label, gfx.fonts.menuItem()).w + 2 * pad_x;
         if (r.shortcut) |s| rw += gfx.measureText(s, gfx.fonts.menuItem()).w + 2 * pad_x;
-        if (r.kind == .submenu) rw += arrow_w;
+        if (r.isSub()) rw += arrow_w;
         w = @max(w, rw);
     }
     lvl.w = @max(w, min_menu_w);
@@ -544,6 +792,17 @@ fn clipUtf8(s: []const u8, max: usize) []const u8 {
     var n = max;
     while (n > 0 and (s[n] & 0xc0) == 0x80) n -= 1;
     return s[0..n];
+}
+
+/// The letter a row is found by when typing: the first letter or digit of its
+/// label, lower case (a leading `[3] ` of the window list is skipped).
+fn firstChar(label: []const u8) u8 {
+    var s = label;
+    if (s.len > 0 and s[0] == '[') {
+        if (std.mem.indexOf(u8, s, "] ")) |e| s = s[e + 2 ..];
+    }
+    for (s) |ch| if (std.ascii.isAlphanumeric(ch)) return std.ascii.toLower(ch);
+    return 0;
 }
 
 // ---- tests ---------------------------------------------------------------------
@@ -668,4 +927,143 @@ test "a click outside closes, a click on a row acts, hover opens a submenu" {
     // A click away from every level closes the menu.
     try std.testing.expectEqual(Effect.close, m.click(900, 700, true));
     try std.testing.expect(!m.isOpen());
+}
+
+const test_bounds: types.Rect = .{ .x = 0, .y = 0, .w = 1000, .h = 800 };
+
+test "arrow keys step over a submenu row without opening it; Right opens it and lights its first row" {
+    var m = Menu.init(std.testing.allocator);
+    defer m.deinit();
+    const more = [_]SpecItem{
+        .{ .label = "inner one", .id = 11 },
+        .{ .label = "inner two", .id = 12 },
+    };
+    const items = [_]SpecItem{
+        .{ .label = "plain", .id = 1 },
+        .{ .label = "more", .sub = &more },
+        .{ .label = "last", .id = 3 },
+    };
+    try m.openCustom(test_bounds, false, 100, 100, "Menu", &items);
+
+    _ = m.key(.down);
+    _ = m.key(.down);
+    // The submenu row is lit, and its submenu is not open: a third Down goes on.
+    try std.testing.expectEqual(@as(?usize, 1), m.levels.items[0].hover);
+    try std.testing.expect(!m.levels.items[1].open);
+    _ = m.key(.down);
+    try std.testing.expectEqual(@as(?usize, 2), m.levels.items[0].hover);
+    // Right on a plain row does nothing at all (it must not run the row).
+    try std.testing.expectEqual(Effect.none, m.key(.right));
+    _ = m.key(.up);
+    // Right on the submenu row opens it and lights its first row.
+    try std.testing.expectEqual(Effect.none, m.key(.right));
+    try std.testing.expect(m.levels.items[1].open);
+    try std.testing.expectEqual(@as(?usize, 0), m.levels.items[1].hover);
+    // Down now steps inside the submenu; Enter chooses; Left would close it.
+    _ = m.key(.down);
+    switch (m.key(.enter)) {
+        .custom => |id| try std.testing.expectEqual(@as(u32, 12), id),
+        else => return error.TestUnexpectedResult,
+    }
+    _ = m.key(.left);
+    try std.testing.expect(!m.levels.items[1].open);
+}
+
+test "Home, End, PageDown and letters jump over separators and disabled rows" {
+    var m = Menu.init(std.testing.allocator);
+    defer m.deinit();
+    const items = [_]SpecItem{
+        .{ .label = "Alpha", .id = 1 },
+        .{ .separator = true },
+        .{ .label = "Beta", .id = 2, .enabled = false },
+        .{ .label = "Gamma", .id = 3 },
+        .{ .label = "[2] gnu window", .id = 4 },
+        .{ .label = "Delta", .id = 5 },
+    };
+    try m.openCustom(test_bounds, false, 50, 50, "Menu", &items);
+    const top = &m.levels.items[0];
+
+    _ = m.key(.end);
+    try std.testing.expectEqual(@as(?usize, 5), top.hover);
+    _ = m.key(.home);
+    try std.testing.expectEqual(@as(?usize, 0), top.hover);
+    // `g` finds Gamma first, then the window line (its `[2] ` is skipped), then wraps.
+    _ = m.key(.{ .char = 'g' });
+    try std.testing.expectEqual(@as(?usize, 3), top.hover);
+    _ = m.key(.{ .char = 'g' });
+    try std.testing.expectEqual(@as(?usize, 4), top.hover);
+    _ = m.key(.{ .char = 'g' });
+    try std.testing.expectEqual(@as(?usize, 3), top.hover);
+    // `b` is a disabled row: the lit row stays.
+    _ = m.key(.{ .char = 'b' });
+    try std.testing.expectEqual(@as(?usize, 3), top.hover);
+    // The separator is never lit, from either side.
+    _ = m.key(.home);
+    _ = m.key(.down);
+    try std.testing.expectEqual(@as(?usize, 3), top.hover);
+    _ = m.key(.page_down);
+    try std.testing.expectEqual(@as(?usize, 5), top.hover);
+    _ = m.key(.page_up);
+    try std.testing.expectEqual(@as(?usize, 0), top.hover);
+}
+
+test "a custom menu: ticks, ids, and a click gives the id of the row" {
+    var m = Menu.init(std.testing.allocator);
+    defer m.deinit();
+    const items = [_]SpecItem{
+        .{ .label = "Normal", .id = 10 },
+        .{ .label = "Keep on Top", .id = 12, .checked = true },
+        .{ .separator = true },
+        .{ .label = "Remove", .id = 99, .enabled = false },
+    };
+    try m.openCustom(test_bounds, false, 400, 300, "Dock", &items);
+    const top = m.levels.items[0];
+    try std.testing.expect(top.rows[1].checked);
+    try std.testing.expect(!top.rows[0].checked);
+    try std.testing.expect(top.rows[2].kind == .separator);
+    try std.testing.expectEqualStrings("Dock", top.title);
+
+    // The separator and the disabled row cannot be hit.
+    try std.testing.expectEqual(@as(?usize, null), rowAt(&top, title_h + 2 * item_h + 1));
+    try std.testing.expectEqual(@as(?usize, null), rowAt(&top, title_h + 3 * item_h + 1));
+    switch (m.click(top.x + 5, top.y + title_h + item_h + 1, true)) {
+        .custom => |id| try std.testing.expectEqual(@as(u32, 12), id),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "a button released on a row acts only after the pointer moved" {
+    var m = Menu.init(std.testing.allocator);
+    defer m.deinit();
+    const items = [_]SpecItem{
+        .{ .label = "one", .id = 1 },
+        .{ .label = "two", .id = 2 },
+    };
+    try m.openCustom(test_bounds, false, 400, 300, "Menu", &items);
+    const top = m.levels.items[0];
+    const row_x = top.x + 5;
+    const row_y = top.y + title_h + 1;
+
+    // The release of the click that opened the menu: nothing happens.
+    try std.testing.expectEqual(Effect.none, m.release(row_x, row_y));
+    // Jitter of a few pixels around the opening point is not a drag either.
+    _ = m.pointerMotion(400 + 3, 300 + 2);
+    try std.testing.expectEqual(Effect.none, m.release(row_x, row_y));
+    // Moved on to the second row, then let go there: that row is chosen.
+    _ = m.pointerMotion(row_x + 20, row_y + item_h + 10);
+    switch (m.release(row_x + 20, row_y + item_h + 10)) {
+        .custom => |id| try std.testing.expectEqual(@as(u32, 2), id),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "Enter on a disabled row and Right on a menu without lit row do nothing" {
+    var m = Menu.init(std.testing.allocator);
+    defer m.deinit();
+    const items = [_]SpecItem{.{ .label = "off", .id = 1, .enabled = false }};
+    try m.openCustom(test_bounds, false, 10, 10, "Menu", &items);
+    try std.testing.expectEqual(Effect.none, m.key(.enter));
+    try std.testing.expectEqual(Effect.none, m.key(.right));
+    try std.testing.expectEqual(Effect.none, m.key(.down));
+    try std.testing.expectEqual(@as(?usize, null), m.levels.items[0].hover);
 }

@@ -26,6 +26,9 @@
 // wlmaker's spelling of the same commands (Execute, ShellExecute, Quit,
 // WorkspaceNext, ...) is accepted as well, so both projects' menu files work.
 //
+// `SEPARATOR` (not in Window Maker) draws a line between two groups of
+// entries:   ("-", SEPARATOR)   or   "-" SEPARATOR
+//
 // This module only builds the tree. Showing it and running items is done by
 // the UI layer; `Action.isImplemented` says which entries can do something.
 
@@ -87,6 +90,9 @@ pub const Action = union(enum) {
     submenu: *const Menu,
     /// A command name we do not know; kept for the log and shown disabled.
     unknown: []const u8,
+    /// `("-", SEPARATOR)` / `"-" SEPARATOR`: a line between two groups of
+    /// entries. Never enabled; the label is ignored.
+    separator,
 };
 
 pub const Item = struct {
@@ -100,7 +106,7 @@ pub const Item = struct {
             // yields nothing the row is shown disabled there.
             .exec, .shexec, .submenu, .open_menu => true,
             .builtin => |b| b.isImplemented(),
-            .unknown => false,
+            .unknown, .separator => false,
         };
     }
 };
@@ -186,6 +192,7 @@ const CommandKind = union(enum) {
     exec,
     shexec,
     open_menu,
+    separator,
     builtin: Builtin,
 };
 
@@ -197,6 +204,7 @@ fn commandKind(name: []const u8) ?CommandKind {
         .{ "SHEXEC", .shexec },
         .{ "ShellExecute", .shexec },
         .{ "OPEN_MENU", .open_menu },
+        .{ "SEPARATOR", .separator },
         .{ "EXIT", .{ .builtin = .exit } },
         .{ "Quit", .{ .builtin = .exit } },
         .{ "Exit", .{ .builtin = .exit } },
@@ -273,6 +281,7 @@ const Builder = struct {
                 return .{ .shexec = a };
             },
             .open_menu => return .{ .open_menu = arg orelse "" },
+            .separator => return .separator,
             .builtin => |x| return .{ .builtin = x },
         }
     }

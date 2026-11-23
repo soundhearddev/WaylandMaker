@@ -131,5 +131,7 @@ small enough to read in one go.
 Click on a tile -> `Effect` -> `dock_scene.apply`: `launch` spawns and marks the tile launching,
 `activate` sets `wm.dock_activate` (executed by `dockhost.runRequests` in the next pass),
 `workspace` queues `workspace_next/prev`, `place_dock/place_clip` change `cfg` and relayout,
-`save` writes WMState. Not ported yet: context menus (`Effect.menu` is logged), info panel,
+`save` writes WMState. Right click on a tile (also on a DockApp's picture) opens its menu: `dock_menu.zig` builds it and runs the
+choice on the model, `menu_scene.zig` shows it; the Dock's *Position* is changed until the config is read
+again. Not ported yet: *Keep Application*, *Rename Workspace*, info panel,
 AutoLaunch at session start, asynchronous icon loading.

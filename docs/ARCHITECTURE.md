@@ -41,6 +41,7 @@ display. **Compositor** files talk to wlroots.
 | `protocols.zig` | protocol globals that need little more than creating: fractional scale, presentation, idle, xdg-activation, xdg-foreign, data-control, capture, security-context and its global filter | compositor |
 | `lock.zig` | screen locker (ext-session-lock): cover, lock surfaces, the lock holds when the locker dies | compositor |
 | `menu_model.zig` | the open menu: levels, geometry, hover, keys, what a click asks for (`Effect`); window list and workspace levels | model |
+| `dock_menu.zig` | the menus of the Dock's tiles (Dock, Clip, Drawer, tile): what is offered and what each entry does to the model | model |
 | `fsmenu.zig` | `OPEN_MENU`: a menu from a file, a directory or a command | model |
 | `menu_scene.zig` | the root menu and window list on the screen: scene buffers drawn with cairo, pointer and keys while open, runs what a row asks for | compositor |
 | `view.zig` | an xdg toplevel (and its popups) and its scene nodes | compositor |

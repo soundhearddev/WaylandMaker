@@ -36,10 +36,10 @@ What the compositor then decides, all in `dockhost.apply`:
 | Decoration | none |
 | Focus, keyboard | never; `Super+q` and other window actions do not reach it |
 | Events | only size, name and close count; move, resize and fullscreen are ignored |
-| Mouse | goes straight to the DockApp, because its window sits on the tile |
+| Mouse | goes straight to the DockApp, because its window sits on the tile; only a right click is the tile's (its menu) |
 | Tile | if an entry with the same name exists, the window sits there; otherwise it gets a temporary tile at the end of the Dock for as long as it runs (never saved) |
 | *Keep Icon* | makes the tile permanent. Its command is `<name>`, so name the program like the `app_id` (`dockapp:wl-clock`) |
-| *Kill* in the tile menu | ends the program (the only way to do it from the compositor) |
+| *Kill* in the tile menu (right click) | ends the program (the only way to do it from the compositor) |
 | Click on the tile | does not start a second instance while the DockApp runs |
 
 **Layering.** A DockApp window is not in the layer of the floating windows. It lives in its own scene
@@ -79,7 +79,7 @@ drawn at that size, or centred if it is smaller. `scale.zig` does the same for a
 
 ## Ordinary programs
 
-*Keep Application* in the Dock or Clip menu creates a launcher for a running program. A click starts the
+(*Keep Application*, a launcher made from a running program, is not there yet.) A click starts the
 program or focuses its window. A launcher with no window shows three dots ("not running"). By default a
 double click launches, like Window Maker; `dock_single_click = true` makes it one click. A second click
 within 1.5 s on a tile that was just launched starts nothing; a middle click and *Launch* in the menu always
@@ -137,8 +137,10 @@ As in the original:
 - New tiles take the first free slot (`findFreeSlot`: a spiral around the Clip tile, along the edge for
   a Clip in a corner).
 - A click on a Drawer tile opens or closes it; dragging moves it to another Dock row. *Add a drawer* is in
-  the Dock menu; the Drawer menu has *Collapsed*, *Autocollapse* and *Remove drawer*.
-- The Dock menu has *Dock position*, *Keep Application*, *Add a drawer* and *Info Panel*.
+  the Dock menu; the Drawer menu has *Collapse*/*Expand* and *Remove drawer*; the Clip menu has *Position*,
+  *Collapse*/*Expand* and *Autocollapse*.
+- The Dock menu has *Position* and *Add a drawer*. A tile's menu has *Show*, *Launch*, *Move Icon To* (Clip),
+  *Keep Icon*, *Start at login*, *Lock*, *Close*/*Kill* and *Remove icon*.
 
 Dock, Clip and every Drawer are each one surface around their tiles plus a margin where a dragged tile
 can still snap in. Only the tiles take pointer input (input region); the rest passes through.

@@ -23,8 +23,16 @@ that includes the line number; the session still starts.
 ## Root menu
 
 A right click on the empty desktop opens the root menu, a middle click opens the window list. Submenus
-cascade, rows highlight under the pointer, and the keyboard works (arrows, Enter or Right to open or run,
-Left to close one level, Esc to close all). `SHORTCUT` text is shown right-aligned.
+cascade, rows highlight under the pointer, and the keyboard works: Up/Down (Tab/Shift+Tab) step over the
+rows, Right opens a submenu and lights its first row, Enter or Space opens or runs the lit row, Left closes
+one level, Esc closes all, Home/End/PageUp/PageDown jump, and a letter or digit jumps to the next row that
+starts with it. Pressing the button on the desktop, moving to a row and letting go chooses that row, as in
+Window Maker. `SHORTCUT` text is shown right-aligned.
+
+`SEPARATOR` (not in Window Maker) draws a line between two groups: `("-", SEPARATOR)` or `"-" SEPARATOR`.
+
+An `OPEN_MENU` directory is read when its row is first shown, not when the menu opens, so opening the root
+menu never touches the disk and a listing is never stale.
 
 To catch clicks on the empty desktop, there is one transparent, output-sized shell surface per output.
 Windows are stacked above it and keep their own clicks. A left click on it closes an open menu.

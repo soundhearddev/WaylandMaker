@@ -463,6 +463,15 @@ pub const Cursor = struct {
         return c.hitAt(c.wlr_cursor.x, c.wlr_cursor.y) == null;
     }
 
+    /// Is the surface under the pointer a DockApp's (the program in a Dock tile)?
+    fn overDockApp(c: *Cursor) bool {
+        if (c.server.lock.locked) return false;
+        const h = c.hitAt(c.wlr_cursor.x, c.wlr_cursor.y) orelse return false;
+        const view = h.view orelse return false;
+        const win = view.win orelse return false;
+        return win.role == .dockapp;
+    }
+
     /// Modifiers held on the seat's keyboard.
     fn heldMods(c: *Cursor) u32 {
         const kb = c.server.seat.getKeyboard() orelse return 0;
@@ -487,6 +496,15 @@ pub const Cursor = struct {
         }
         if (c.dockHasPointer() and server.dock_ui.button(c.wlr_cursor.x, c.wlr_cursor.y, event.button, pressed)) {
             if (!pressed) c.buttons_down -|= 1 else c.buttons_down += 1;
+            return;
+        }
+        // A right click on a DockApp is a click on its tile, as in Window
+        // Maker: the tile's menu, not the program's. Left and middle clicks
+        // stay the program's (its buttons).
+        if (pressed and event.button == btn_right and c.overDockApp() and
+            server.dock_ui.button(c.wlr_cursor.x, c.wlr_cursor.y, event.button, pressed))
+        {
+            c.buttons_down += 1;
             return;
         }
 

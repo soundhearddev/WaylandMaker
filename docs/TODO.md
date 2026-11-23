@@ -19,6 +19,8 @@
 - [ ] **`wmaker-wl --restart` / `RESTART` menu entry.** Re-executing the process would drop the existing
       compositor, which would end the session. `SIGHUP` reload
       (`pkill -HUP wmaker-wl`) covers the main need, new config without restarting the session.
+- [ ] **Dock menus: *Keep Application*, *Rename Workspace*, Info Panel.** The rest of the tile menus is done
+      (`dock_menu.zig`; model tested, not run with a real pointer).
 - [ ] **Window menus** (the root menu and the window list are done): they need the title bars, see [TODO wlroots.md](TODO%20wlroots.md).
 
 - [x] Detect mirrored monitors and treat them as one (`outputs.updateMirrors`, `Output.mirror`, see [MONITORS.md](MONITORS.md);

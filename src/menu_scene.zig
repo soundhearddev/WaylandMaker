@@ -13,6 +13,9 @@
 //
 // The menu is drawn at scale 1 and shown at that size: on a scaled output it
 // is a little soft (the Dock draws at the output scale; the menu does not yet).
+//
+// Besides the root menu and the window list, `openCustom` shows the Dock's tile
+// menus (dock_menu.zig): choosing a row there calls `DockUi.menuCommand`.
 
 const std = @import("std");
 const log = std.log.scoped(.menu);
@@ -56,6 +59,9 @@ pub const MenuUi = struct {
     tree: *wlr.SceneTree,
     /// One scene buffer per level of `menu.levels`, by index.
     nodes: std.ArrayList(?*wlr.SceneBuffer) = .empty,
+    /// The pixels of the level being drawn. Kept between draws: every hover
+    /// change draws a level again, and that must not allocate each time.
+    scratch: std.ArrayList(u8) = .empty,
 
     pub fn create(server: *Server) !*MenuUi {
         const ui = try server.gpa.create(MenuUi);
@@ -70,6 +76,7 @@ pub const MenuUi = struct {
 
     pub fn destroy(ui: *MenuUi) void {
         ui.nodes.deinit(ui.server.gpa);
+        ui.scratch.deinit(ui.server.gpa);
         ui.menu.deinit();
         ui.server.gpa.destroy(ui);
     }
@@ -104,6 +111,25 @@ pub const MenuUi = struct {
         ui.sync();
     }
 
+    /// Open a menu of `items` at the pointer (the Dock's tile menus). False if
+    /// nothing was opened. `items` is copied.
+    pub fn openCustom(ui: *MenuUi, title: []const u8, items: []const menu_model.SpecItem) bool {
+        const server = ui.server;
+        if (server.lock.locked) return false;
+        const x: i32 = @intFromFloat(server.cursor.wlr_cursor.x);
+        const y: i32 = @intFromFloat(server.cursor.wlr_cursor.y);
+        const bounds = ui.boundsAt(x, y) orelse return false;
+        const left_first = server.wm.cfg.menu_submenu_align == .left;
+        ui.menu.openCustom(bounds, left_first, x, y, title, items) catch |err| {
+            log.err("cannot build the menu: {t}", .{err});
+            return false;
+        };
+        server.seat.keyboardNotifyClearFocus();
+        server.seat.pointerNotifyClearFocus();
+        ui.sync();
+        return true;
+    }
+
     /// The output rectangle (desk coordinates) at a point.
     fn boundsAt(ui: *MenuUi, x: i32, y: i32) ?types.Rect {
         const server = ui.server;
@@ -135,8 +161,13 @@ pub const MenuUi = struct {
     /// A button. True: the menu took it (every button, while it is open).
     pub fn button(ui: *MenuUi, x: f64, y: f64, btn: u32, pressed: bool) bool {
         if (!ui.menu.isOpen()) return false;
-        // The release of a click that opened or closed the menu is used up too.
-        if (!pressed) return true;
+        // The release of a click that opened or closed the menu is used up
+        // too; after a drag it chooses the row it was let go on.
+        if (!pressed) {
+            const effect = ui.menu.release(@intFromFloat(x), @intFromFloat(y));
+            if (effect != .none) ui.run(effect);
+            return true;
+        }
         const effect = ui.menu.click(@intFromFloat(x), @intFromFloat(y), btn == btn_left or btn == btn_right);
         ui.run(effect);
         return true;
@@ -159,8 +190,17 @@ pub const MenuUi = struct {
                 0xff54 => .down,
                 0xff51 => .left,
                 0xff53 => .right,
-                0xff0d, 0xff8d => .enter,
+                0xff09 => .down, // Tab
+                0xfe20 => .up, // Shift+Tab (ISO_Left_Tab)
+                0xff0d, 0xff8d, 0x20 => .enter, // Return, KP_Enter, space
                 0xff1b => .escape,
+                0xff50 => .home,
+                0xff57 => .end,
+                0xff55 => .page_up,
+                0xff56 => .page_down,
+                // Letters and digits (the keysyms of Latin-1 are the characters).
+                '0'...'9', 'a'...'z' => .{ .char = @intCast(sym) },
+                'A'...'Z' => .{ .char = @intCast(sym + ('a' - 'A')) },
                 else => continue,
             };
             ui.run(ui.menu.key(k));
@@ -194,6 +234,7 @@ pub const MenuUi = struct {
                 } else |err| log.warn("EXEC `{s}` cannot be run: {t}", .{ cmd, err });
             },
             .shexec => |cmd| proc.spawnShell(wm, cmd),
+            .custom => |id| server.dock_ui.menuCommand(id),
             .focus_window => |w| {
                 // Restores it when minimized, changes to its workspace, focuses.
                 wm.dock_activate = w;
@@ -258,8 +299,8 @@ pub const MenuUi = struct {
         const w: usize = @intCast(@max(lvl.w, 1));
         const h: usize = @intCast(@max(lvl.h, 1));
         const stride = w * 4;
-        const bytes = gpa.alloc(u8, stride * h) catch return;
-        defer gpa.free(bytes);
+        ui.scratch.resize(gpa, stride * h) catch return;
+        const bytes = ui.scratch.items;
         @memset(bytes, 0);
         var cv = gfx.Canvas.initForData(bytes.ptr, @intCast(w), @intCast(h), @intCast(stride)) catch return;
         defer cv.deinit();
@@ -287,15 +328,32 @@ fn paint(cv: *gfx.Canvas, lvl: *const menu_model.Level) void {
     const last = @min(lvl.rows.len, first + menu_model.shown(lvl));
     for (lvl.rows[first..last], first..) |r, i| {
         const y = title_h + @as(i32, @intCast(i - first)) * item_h;
+        if (r.kind == .separator) {
+            // A groove across the middle of the row.
+            const gy = y + @divTrunc(item_h, 2) - 1;
+            cv.fillRect(pad_x - 4, gy, lvl.w - 2 * (pad_x - 4), 1, col_dark);
+            cv.fillRect(pad_x - 4, gy + 1, lvl.w - 2 * (pad_x - 4), 1, col_light);
+            continue;
+        }
         const hot = r.enabled and lvl.hover != null and lvl.hover.? == i;
         if (hot) cv.fillRect(2, y, lvl.w - 4, item_h, col_hi_bg);
         const tc = if (hot) col_hi_text else if (r.enabled) col_text else col_disabled;
+        if (r.checked) {
+            // A tick in the margin left of the label.
+            const cy = y + @divTrunc(item_h, 2);
+            const tick: [3][2]f64 = .{
+                .{ 2, @floatFromInt(cy) },
+                .{ 4, @floatFromInt(cy + 3) },
+                .{ 8, @floatFromInt(cy - 4) },
+            };
+            cv.strokePath(&tick, false, 1.6, tc);
+        }
         cv.drawText(r.label, pad_x, y + 2, gfx.fonts.menuItem(), tc);
         if (r.shortcut) |s| {
             const sw = gfx.measureText(s, gfx.fonts.menuItem()).w;
             cv.drawText(s, lvl.w - sw - pad_x, y + 2, gfx.fonts.menuItem(), tc);
         }
-        if (r.kind == .submenu) {
+        if (r.isSub()) {
             const cx = lvl.w - pad_x;
             const cy = y + @divTrunc(item_h, 2);
             cv.fillRect(cx - 4, cy - 3, 2, 6, tc);

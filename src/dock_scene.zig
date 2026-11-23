@@ -47,6 +47,7 @@ const backend = @import("backend.zig");
 const dock_draw = @import("dock_draw.zig");
 const dock_icons = @import("dock_icons.zig");
 const dock_input = @import("dock_input.zig");
+const dock_menu = @import("dock_menu.zig");
 const dock_model = @import("dock_model.zig");
 const dock_sync = @import("dock_sync.zig");
 const dock_view = @import("dock_view.zig");
@@ -54,6 +55,7 @@ const dockapp = @import("dockapp.zig");
 const dockhost = @import("dockhost.zig");
 const gfx = @import("gfx.zig");
 const process = @import("process.zig");
+const wdock = @import("wm_dock.zig");
 const wm_files = @import("wm_files.zig");
 
 const Server = @import("server.zig").Server;
@@ -257,6 +259,12 @@ pub const DockUi = struct {
     seen_model: ?*dock_model.Model = null,
     seen_built: ?u32 = null,
     timer: ?*wl.EventSource = null,
+    /// The tile menu that is (or was last) open: what it is about, and the
+    /// model it was made from. `menuCommand` does nothing if the Dock was
+    /// built again since (a config reload), see dock_menu.zig.
+    menu_what: ?dock_menu.What = null,
+    menu_model: ?*dock_model.Model = null,
+    menu_built: ?u32 = null,
 
     pub fn create(server: *Server) !*DockUi {
         const gpa = server.gpa;
@@ -478,9 +486,81 @@ pub const DockUi = struct {
                 wm.cfg.clip_corner = corner;
                 backend.manageDirty(wm.obj);
             },
-            .menu => |mn| log.info("dock menu at {d},{d}: not ported yet", .{ mn.x, mn.y }),
+            .menu => |mn| ui.openMenu(m, mn.dock, mn.icon),
             .save => ui.save(m),
         }
+    }
+
+    // ---- the tile menus -------------------------------------------------------
+
+    /// Right click on a tile: its menu (dock_menu.zig) at the pointer.
+    fn openMenu(ui: *DockUi, m: *dock_model.Model, dock: *wdock.Dock, icon: *wdock.Icon) void {
+        const wm = ui.server.wm;
+        const what = dock_menu.classify(m, .{ .dock = dock, .icon = icon }) orelse return;
+        const cfg = &wm.cfg;
+        // The rows are copied by the menu: this arena only has to live
+        // until `openCustom` returns.
+        var arena = std.heap.ArenaAllocator.init(ui.server.gpa);
+        defer arena.deinit();
+        const built = dock_menu.build(arena.allocator(), m, what, .{
+            .dock = dock_model.levelFor(cfg.dock_on_top, cfg.dock_auto_raise),
+            .clip = dock_model.levelFor(cfg.clip_on_top, cfg.clip_auto_raise),
+        }) catch |err| {
+            log.warn("dock menu not built: {t}", .{err});
+            return;
+        };
+        if (built.items.len == 0) return;
+        ui.menu_what = what;
+        ui.menu_model = m;
+        ui.menu_built = wm.dock_built;
+        if (!ui.server.menu_ui.openCustom(built.title, built.items)) ui.menu_what = null;
+    }
+
+    /// A row of a tile menu was chosen (MenuUi calls this; the menu closes
+    /// after it).
+    pub fn menuCommand(ui: *DockUi, id: u32) void {
+        const wm = ui.server.wm;
+        const what = ui.menu_what orelse return;
+        ui.menu_what = null;
+        const m = wm.dock orelse return;
+        // The Dock was built again while the menu was open: the tile it was
+        // made for may not be there.
+        if (ui.menu_model != m or ui.menu_built != wm.dock_built) return;
+        const cmd = dock_menu.Cmd.fromId(id) orelse return;
+
+        const res = dock_menu.run(m, what, cmd);
+        if (res.level) |lc| {
+            // Like a drag of the Dock: lasts until the config is read again.
+            const on_top = lc.level == .top;
+            const auto = lc.level == .auto;
+            if (lc.clip) {
+                wm.cfg.clip_on_top = on_top;
+                wm.cfg.clip_auto_raise = auto;
+            } else {
+                wm.cfg.dock_on_top = on_top;
+                wm.cfg.dock_auto_raise = auto;
+            }
+            backend.manageDirty(wm.obj);
+        }
+        switch (res.follow) {
+            .none => {},
+            .launch => ui.launch(m, res.slot),
+            .show => if (m.slot(res.slot)) |s| {
+                if (dockhost.windowFor(wm, &s.app)) |w| dockhost.requestActivate(wm, w);
+            },
+            .close_app => if (m.slot(res.slot)) |s| {
+                // A DockApp is asked to close through its host; a program
+                // with a window of its own through that window.
+                if (s.hosted) {
+                    dockhost.closeFor(wm, &s.app);
+                } else if (dockhost.windowFor(wm, &s.app)) |w| {
+                    backend.closeWindow(w.obj);
+                }
+            },
+        }
+        if (res.save) ui.save(m);
+        if (res.changed) backend.manageDirty(wm.obj);
+        if (res.changed or res.level != null) ui.update();
     }
 
     fn launch(ui: *DockUi, m: *dock_model.Model, index: usize) void {
