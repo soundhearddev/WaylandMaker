@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=wl-krb
+Comment=Kerberos 5 ticket DockApp for wmaker-wl
+Exec=wl-krb
+Icon=wl-krb
+Categories=Utility;Security;
+NoDisplay=true

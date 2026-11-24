@@ -1,0 +1,9 @@
+(specifications->manifest
+ '("zig"
+   "pkg-config"
+   "wayland"
+   "wayland-protocols"
+   "mit-krb5"
+   "freetype"
+   "libpng"
+   "gcc-toolchain"))

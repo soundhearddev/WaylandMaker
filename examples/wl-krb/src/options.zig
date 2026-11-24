@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0
+//
+// Command line of wl-krb. Pure, so it can be tested without a compositor.
+//
+// The window's app_id is "dockapp:<n>"; the default <n> is the program's own
+// name, `wl-krb`, so "Keep Icon" in wmaker-wl (which saves the command `<n>`)
+// starts it again.
+
+const std = @import("std");
+const krb = @import("krb.zig");
+const scale = @import("scale.zig");
+
+pub const usage =
+    \\usage: wl-krb [options]
+    \\
+    \\A Kerberos 5 ticket DockApp for the dock of wmaker-wl. The tile shows how
+    \\long the ticket-granting ticket still lives; a click opens a menu with the
+    \\tickets and the actions renew / get new ticket / destroy.
+    \\
+    \\options:
+    \\  -n, --name NAME        app_id suffix; keep it equal to the program name (default: wl-krb)
+    \\  -i, --interval SEC     read the ticket cache at least every SEC seconds, 1..3600 (default: 20)
+    \\      --image FILE       tile picture, a PNG (default: ~/.config/wl-krb/icon.png,
+    \\                         then /usr/share/wl-krb/icon.png, then a plain placeholder key)
+    \\      --font FILE        TrueType font for the text (default: Liberation Sans, FreeSans or DejaVu Sans)
+    \\      --font-size PX     menu text size, 9..32 (default: 13)
+    \\      --lang de|en       language of the menu (default: from $LANG)
+    \\
+    \\commands (run with /bin/sh -c; kinit and kdestroy come from your own PATH):
+    \\      --renew-cmd CMD    renew the ticket        (default: kinit -R)
+    \\      --kinit-cmd CMD    get a new ticket        (default: ${TERMINAL:-xterm} -e kinit)
+    \\      --destroy-cmd CMD  destroy the tickets     (default: kdestroy)
+    \\
+    \\automatic renewal (can also be switched in the menu):
+    \\      --auto-renew       start with it on
+    \\      --renew-before MIN renew when less than MIN minutes are left, 1..600 (default: 30)
+    \\
+    \\  -v, --verbose          print what happens to stderr
+    \\  -h, --help             show this text
+    \\
+    \\testing, no compositor needed:
+    \\      --demo STATE       made-up tickets instead of the real cache: none, valid, expiring, expired
+    \\      --snapshot FILE    draw the tile into FILE (PPM image) and exit
+    \\      --snapshot-menu FILE  draw the menu into FILE (PPM image) and exit
+    \\      --size PX          tile size for --snapshot, 16..256 (default: 64)
+    \\
+    \\Left or right click opens the menu, middle click renews at once.
+    \\In the menu: arrow keys, Return and Escape work as well.
+    \\
+;
+
+pub const Lang = enum { auto, de, en };
+
+pub const Options = struct {
+    name: []const u8 = "wl-krb",
+    interval: u32 = 20,
+    image: ?[:0]const u8 = null,
+    font: ?[:0]const u8 = null,
+    font_size: u8 = 13,
+    lang: Lang = .auto,
+    renew_cmd: [:0]const u8 = "kinit -R",
+    kinit_cmd: [:0]const u8 = "${TERMINAL:-xterm} -e kinit",
+    destroy_cmd: [:0]const u8 = "kdestroy",
+    auto_renew: bool = false,
+    renew_before_min: u32 = 30,
+    verbose: bool = false,
+    demo: ?krb.Level = null,
+    snapshot: ?[:0]const u8 = null,
+    snapshot_menu: ?[:0]const u8 = null,
+    size: u16 = 64,
+};
+
+pub const Error = error{
+    HelpRequested,
+    UnknownOption,
+    MissingValue,
+    InvalidName,
+    InvalidValue,
+};
+
+pub const max_name = 32;
+
+pub fn parse(it: anytype) Error!Options {
+    var o: Options = .{};
+    while (it.next()) |arg| {
+        if (eql(arg, "-h") or eql(arg, "--help")) return error.HelpRequested;
+
+        if (eql(arg, "-v") or eql(arg, "--verbose")) {
+            o.verbose = true;
+        } else if (eql(arg, "--auto-renew")) {
+            o.auto_renew = true;
+        } else if (try value(arg, "-n", "--name", it)) |v| {
+            if (!validName(v)) return error.InvalidName;
+            o.name = v;
+        } else if (try value(arg, "-i", "--interval", it)) |v| {
+            o.interval = try number(u32, v, 1, 3600);
+        } else if (try value(arg, "", "--image", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.image = v;
+        } else if (try value(arg, "", "--font", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.font = v;
+        } else if (try value(arg, "", "--font-size", it)) |v| {
+            o.font_size = try number(u8, v, 9, 32);
+        } else if (try value(arg, "", "--lang", it)) |v| {
+            o.lang = if (eql(v, "de")) .de else if (eql(v, "en")) .en else return error.InvalidValue;
+        } else if (try value(arg, "", "--renew-cmd", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.renew_cmd = v;
+        } else if (try value(arg, "", "--kinit-cmd", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.kinit_cmd = v;
+        } else if (try value(arg, "", "--destroy-cmd", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.destroy_cmd = v;
+        } else if (try value(arg, "", "--renew-before", it)) |v| {
+            o.renew_before_min = try number(u32, v, 1, 600);
+        } else if (try value(arg, "", "--demo", it)) |v| {
+            o.demo = std.meta.stringToEnum(krb.Level, v) orelse return error.InvalidValue;
+        } else if (try value(arg, "", "--size", it)) |v| {
+            o.size = try number(u16, v, @intCast(scale.min_side), @intCast(scale.max_side));
+        } else if (try value(arg, "", "--snapshot-menu", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.snapshot_menu = v;
+        } else if (try value(arg, "", "--snapshot", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.snapshot = v;
+        } else {
+            return error.UnknownOption;
+        }
+    }
+    return o;
+}
+
+fn number(comptime T: type, v: []const u8, lo: T, hi: T) Error!T {
+    const n = std.fmt.parseInt(T, v, 10) catch return error.InvalidValue;
+    if (n < lo or n > hi) return error.InvalidValue;
+    return n;
+}
+
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+/// `-n VALUE`, `--name VALUE` or `--name=VALUE`: the value, or null if `arg`
+/// is some other option.
+fn value(arg: [:0]const u8, short: []const u8, long: []const u8, it: anytype) Error!?[:0]const u8 {
+    if ((short.len > 0 and eql(arg, short)) or eql(arg, long)) {
+        return it.next() orelse error.MissingValue;
+    }
+    if (arg.len > long.len and std.mem.startsWith(u8, arg, long) and arg[long.len] == '=') {
+        return arg[long.len + 1 ..];
+    }
+    return null;
+}
+
+/// A name becomes part of an app_id; wmaker-wl accepts letters, digits, `.-_+`
+/// (not starting with `.` or `-`), we keep to letters, digits, `_` and `-`.
+pub fn validName(name: []const u8) bool {
+    if (name.len == 0 or name.len > max_name) return false;
+    for (name) |ch| {
+        if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '-') return false;
+    }
+    return name[0] != '-';
+}
+
+const SliceArgs = struct {
+    items: []const [:0]const u8,
+    i: usize = 0,
+
+    pub fn next(s: *SliceArgs) ?[:0]const u8 {
+        if (s.i >= s.items.len) return null;
+        defer s.i += 1;
+        return s.items[s.i];
+    }
+};
+
+fn run(items: []const [:0]const u8) Error!Options {
+    var a: SliceArgs = .{ .items = items };
+    return parse(&a);
+}
+
+test "defaults" {
+    const o = try run(&.{});
+    try std.testing.expectEqualStrings("wl-krb", o.name);
+    try std.testing.expectEqual(@as(u32, 20), o.interval);
+    try std.testing.expectEqualStrings("kinit -R", o.renew_cmd);
+    try std.testing.expect(o.image == null and o.demo == null and !o.auto_renew);
+}
+
+test "values, both spellings" {
+    const o = try run(&.{ "-n", "krb2", "--interval=5", "--image", "/x/i.png", "--lang", "en", "--font-size=15", "--renew-before", "10", "--auto-renew", "--demo", "expiring" });
+    try std.testing.expectEqualStrings("krb2", o.name);
+    try std.testing.expectEqual(@as(u32, 5), o.interval);
+    try std.testing.expectEqualStrings("/x/i.png", o.image.?);
+    try std.testing.expectEqual(Lang.en, o.lang);
+    try std.testing.expectEqual(@as(u8, 15), o.font_size);
+    try std.testing.expectEqual(@as(u32, 10), o.renew_before_min);
+    try std.testing.expect(o.auto_renew);
+    try std.testing.expectEqual(krb.Level.expiring, o.demo.?);
+}
+
+test "commands can be replaced" {
+    const o = try run(&.{ "--kinit-cmd", "foot kinit", "--renew-cmd=kinit -R -l 10h", "--destroy-cmd", "kdestroy -A" });
+    try std.testing.expectEqualStrings("foot kinit", o.kinit_cmd);
+    try std.testing.expectEqualStrings("kinit -R -l 10h", o.renew_cmd);
+    try std.testing.expectEqualStrings("kdestroy -A", o.destroy_cmd);
+}
+
+test "errors" {
+    try std.testing.expectError(error.HelpRequested, run(&.{"-h"}));
+    try std.testing.expectError(error.UnknownOption, run(&.{"--nope"}));
+    try std.testing.expectError(error.MissingValue, run(&.{"--image"}));
+    try std.testing.expectError(error.InvalidName, run(&.{ "-n", "-bad" }));
+    try std.testing.expectError(error.InvalidName, run(&.{ "-n", "a b" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "-i", "0" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "-i", "3601" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--lang", "fr" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--demo", "bogus" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--size", "15" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--font-size", "5" }));
+}
