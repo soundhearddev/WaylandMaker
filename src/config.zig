@@ -324,9 +324,9 @@ pub const Config = struct {
 
     // ---- fonts (Pango font descriptions, e.g. "Sans Bold 10") --------------
     /// Title bar of a menu.
-    font_menu_title: [:0]const u8 = "Sans Bold 10",
+    font_menu_title: [:0]const u8 = "Sans Bold 9",
     /// Rows of a menu.
-    font_menu: [:0]const u8 = "Sans 10",
+    font_menu: [:0]const u8 = "Sans 9",
     /// The small workspace name under the number in the Clip.
     font_dock: [:0]const u8 = "Sans 8",
     /// The "WM" of the Dock's first tile, and the big workspace number of the Clip.
@@ -3063,7 +3063,7 @@ test "fonts and the focus/wrap/scroll switches are parsed" {
     );
     try std.testing.expectEqualStrings("Serif Bold 12", cfg.font_menu_title);
     // An empty font is refused: the default stays.
-    try std.testing.expectEqualStrings("Sans 10", cfg.font_menu);
+    try std.testing.expectEqualStrings("Sans 9", cfg.font_menu);
     try std.testing.expectEqualStrings("Sans 7", cfg.font_dock);
     try std.testing.expect(!cfg.focus_new_windows);
     try std.testing.expect(!cfg.workspace_wrap);

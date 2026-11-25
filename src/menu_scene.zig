@@ -11,8 +11,9 @@
 // away from the menu closes it and is used up (the window under it does not
 // see it), as in Window Maker.
 //
-// The menu is drawn at scale 1 and shown at that size: on a scaled output it
-// is a little soft (the Dock draws at the output scale; the menu does not yet).
+// The menu is laid out in logical pixels, sized by its fonts (menu_model.zig),
+// and drawn at the scale of the output it opened on (a whole number, like the
+// Dock's tiles), so it is sharp on a scaled output too.
 //
 // Besides the root menu and the window list, `openCustom` shows the Dock's tile
 // menus (dock_menu.zig): choosing a row there calls `DockUi.menuCommand`.
@@ -62,6 +63,8 @@ pub const MenuUi = struct {
     /// The pixels of the level being drawn. Kept between draws: every hover
     /// change draws a level again, and that must not allocate each time.
     scratch: std.ArrayList(u8) = .empty,
+    /// Device pixels per logical pixel of the output the menu opened on.
+    scale: i32 = 1,
 
     pub fn create(server: *Server) !*MenuUi {
         const ui = try server.gpa.create(MenuUi);
@@ -137,6 +140,7 @@ pub const MenuUi = struct {
             server.output_layout.outputAt(0, 0) orelse return null;
         var box: wlr.Box = undefined;
         server.output_layout.getBox(out, &box);
+        ui.scale = std.math.clamp(@as(i32, @intFromFloat(@ceil(out.scale))), 1, 4);
         return .{ .x = box.x, .y = box.y, .w = box.width, .h = box.height };
     }
 
@@ -296,14 +300,19 @@ pub const MenuUi = struct {
 
     fn draw(ui: *MenuUi, node: *wlr.SceneBuffer, lvl: *const menu_model.Level) void {
         const gpa = ui.server.gpa;
-        const w: usize = @intCast(@max(lvl.w, 1));
-        const h: usize = @intCast(@max(lvl.h, 1));
+        // The picture has the output's pixels (a whole-number scale, like the
+        // Dock's tiles) and is shown at the logical size: sharp on a scaled
+        // output, not stretched.
+        const sc: usize = @intCast(ui.scale);
+        const w: usize = @as(usize, @intCast(@max(lvl.w, 1))) * sc;
+        const h: usize = @as(usize, @intCast(@max(lvl.h, 1))) * sc;
         const stride = w * 4;
         ui.scratch.resize(gpa, stride * h) catch return;
         const bytes = ui.scratch.items;
         @memset(bytes, 0);
         var cv = gfx.Canvas.initForData(bytes.ptr, @intCast(w), @intCast(h), @intCast(stride)) catch return;
         defer cv.deinit();
+        cv.scale(@floatFromInt(ui.scale));
         paint(&cv, lvl);
         cv.flush();
         const buf = wm_pixbuf_create(@intCast(w), @intCast(h), bytes.ptr, stride) orelse return;
@@ -313,26 +322,34 @@ pub const MenuUi = struct {
     }
 };
 
-/// One level, as Window Maker draws it.
+/// One level, as Window Maker draws it. Everything is in logical units and
+/// follows the fonts (menu_model.zig's metrics): rows are as high as their
+/// text, the margins and the arrow grow with it.
 fn paint(cv: *gfx.Canvas, lvl: *const menu_model.Level) void {
-    const title_h = menu_model.title_h;
-    const item_h = menu_model.item_h;
-    const pad_x = menu_model.pad_x;
+    const title_h = menu_model.titleH();
+    const item_h = menu_model.itemH();
+    const pad_x = menu_model.padX();
+    const title_font = gfx.fonts.menuTitle();
+    const item_font = gfx.fonts.menuItem();
+    const text_dy = menu_model.textY(item_h, item_font);
 
     cv.clear(col_bg);
     cv.vGradient(1, 1, lvl.w - 2, title_h - 1, col_title_top, col_title_bot);
-    const tw = gfx.measureText(lvl.title, gfx.fonts.menuTitle()).w;
-    cv.drawText(lvl.title, @divTrunc(lvl.w - tw, 2), 3, gfx.fonts.menuTitle(), col_hi_text);
+    const tw = gfx.measureText(lvl.title, title_font).w;
+    cv.drawText(lvl.title, @divTrunc(lvl.w - tw, 2), menu_model.textY(title_h, title_font), title_font, col_hi_text);
 
     const first = lvl.scroll;
     const last = @min(lvl.rows.len, first + menu_model.shown(lvl));
+    // The arrow of a submenu row and the tick of a checked one scale with the row.
+    const glyph = @max(3, @divTrunc(item_h, 6));
     for (lvl.rows[first..last], first..) |r, i| {
         const y = title_h + @as(i32, @intCast(i - first)) * item_h;
+        const cy = y + @divTrunc(item_h, 2);
         if (r.kind == .separator) {
             // A groove across the middle of the row.
-            const gy = y + @divTrunc(item_h, 2) - 1;
-            cv.fillRect(pad_x - 4, gy, lvl.w - 2 * (pad_x - 4), 1, col_dark);
-            cv.fillRect(pad_x - 4, gy + 1, lvl.w - 2 * (pad_x - 4), 1, col_light);
+            const gx = 3;
+            cv.fillRect(gx, cy - 1, lvl.w - 2 * gx, 1, col_dark);
+            cv.fillRect(gx, cy, lvl.w - 2 * gx, 1, col_light);
             continue;
         }
         const hot = r.enabled and lvl.hover != null and lvl.hover.? == i;
@@ -340,25 +357,29 @@ fn paint(cv: *gfx.Canvas, lvl: *const menu_model.Level) void {
         const tc = if (hot) col_hi_text else if (r.enabled) col_text else col_disabled;
         if (r.checked) {
             // A tick in the margin left of the label.
-            const cy = y + @divTrunc(item_h, 2);
+            const fx: f64 = 2;
+            const fy: f64 = @floatFromInt(cy);
+            const g: f64 = @floatFromInt(glyph);
             const tick: [3][2]f64 = .{
-                .{ 2, @floatFromInt(cy) },
-                .{ 4, @floatFromInt(cy + 3) },
-                .{ 8, @floatFromInt(cy - 4) },
+                .{ fx, fy },
+                .{ fx + g * 0.6, fy + g * 0.7 },
+                .{ fx + g * 1.6, fy - g * 0.9 },
             };
-            cv.strokePath(&tick, false, 1.6, tc);
+            cv.strokePath(&tick, false, 1.4, tc);
         }
-        cv.drawText(r.label, pad_x, y + 2, gfx.fonts.menuItem(), tc);
-        if (r.shortcut) |s| {
-            const sw = gfx.measureText(s, gfx.fonts.menuItem()).w;
-            cv.drawText(s, lvl.w - sw - pad_x, y + 2, gfx.fonts.menuItem(), tc);
+        cv.drawText(r.label, pad_x, y + text_dy, item_font, tc);
+        if (r.shortcut) |sc| {
+            const sw = gfx.measureText(sc, item_font).w;
+            const right = if (r.isSub()) lvl.w - pad_x - menu_model.arrowW() else lvl.w - pad_x;
+            cv.drawText(sc, right - sw, y + text_dy, item_font, tc);
         }
         if (r.isSub()) {
-            const cx = lvl.w - pad_x;
-            const cy = y + @divTrunc(item_h, 2);
-            cv.fillRect(cx - 4, cy - 3, 2, 6, tc);
-            cv.fillRect(cx - 2, cy - 2, 2, 4, tc);
-            cv.fillRect(cx, cy - 1, 2, 2, tc);
+            // A small triangle pointing right, in the room `arrowW` keeps.
+            const fx: f64 = @floatFromInt(lvl.w - pad_x);
+            const fy: f64 = @floatFromInt(cy);
+            const g: f64 = @floatFromInt(glyph);
+            const tri: [3][2]f64 = .{ .{ fx - g, fy - g }, .{ fx - g, fy + g }, .{ fx + 1, fy } };
+            cv.fillPolygon(&tri, tc);
         }
     }
     // A level that scrolls says so: a small arrow where there is more.

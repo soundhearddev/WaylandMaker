@@ -139,6 +139,13 @@ As in the original:
 - A click on a Drawer tile opens or closes it; dragging moves it to another Dock row. *Add a drawer* is in
   the Dock menu; the Drawer menu has *Collapse*/*Expand* and *Remove drawer*; the Clip menu has *Position*,
   *Collapse*/*Expand* and *Autocollapse*.
+- **A DockApp's own menu.** The menu of a tile starts with the rows of the DockApp's menu file, if it has one:
+  a file in the format of the root menu (`"Title" MENU ... "Title" END`, `EXEC`, `SHEXEC`, submenus,
+  `SEPARATOR`; the built-in commands and `OPEN_MENU` are left out). The file is
+  `~/.config/wmaker-wl/dockapp-menus/<name>.menu` (`<name>` is the tile's name, `/` turned into `_`), or the
+  file named by `WMakerWLMenu = "..."` in the tile's entry of WMState (an absolute path, or a name inside
+  `dockapp-menus/`). It is read when the menu opens, so changes show at once. `examples/wl-clock/wl-clock.menu`
+  is one.
 - The Dock menu has *Position* and *Add a drawer*. A tile's menu has *Show*, *Launch*, *Move Icon To* (Clip),
   *Keep Icon*, *Start at login*, *Lock*, *Close*/*Kill* and *Remove icon*.
 

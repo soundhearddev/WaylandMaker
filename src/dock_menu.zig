@@ -17,6 +17,12 @@
 //   the Clip      Position, Collapse / Expand, Autocollapse
 //   a Drawer      Collapse / Expand, Remove drawer
 //
+// A DockApp can bring its own menu (`DockApp.menu`, or a file
+// `dockapp-menus/<name>.menu` in the config directory): the rows of a menu file
+// in the format of the root menu, shown above the standard entries of its
+// tile. `menuPath` says which file, `itemsFromMenu` turns what was read into
+// rows; the reading is dock_scene.zig's.
+//
 // A menu names what it is about with a `What` (a slot index, or the dock the
 // main tile belongs to). The model can change while the menu is open (a
 // reload builds a new one); `run` checks with `valid` first and does nothing
@@ -26,8 +32,10 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const dock_model = @import("dock_model.zig");
+const dockapp = @import("dockapp.zig");
 const menu_model = @import("menu_model.zig");
 const wdock = @import("wm_dock.zig");
+const wm_menu = @import("wm_menu.zig");
 
 const SpecItem = menu_model.SpecItem;
 const Level = dock_model.Level;
@@ -188,7 +196,14 @@ fn canAddDrawer(m: *const dock_model.Model) bool {
 
 /// The rows of the menu for `what`. Everything is allocated from `a`; the
 /// menu copies it, so `a` can be freed as soon as `openCustom` has returned.
-pub fn build(a: Allocator, m: *const dock_model.Model, what: What, levels: Levels) Allocator.Error!Built {
+pub fn build(
+    a: Allocator,
+    m: *const dock_model.Model,
+    what: What,
+    levels: Levels,
+    /// The DockApp's own rows (`itemsFromMenu`), shown first; empty for none.
+    extra: []const SpecItem,
+) Allocator.Error!Built {
     var list: std.ArrayList(SpecItem) = .empty;
     switch (what) {
         .app => |idx| {
@@ -200,6 +215,10 @@ pub fn build(a: Allocator, m: *const dock_model.Model, what: What, levels: Level
                 return .{ .title = app.name, .items = try list.toOwnedSlice(a) };
             }
             const running = s.running or s.hosted;
+            if (extra.len > 0) {
+                try list.appendSlice(a, extra);
+                try list.append(a, .{ .separator = true });
+            }
             var show = entry("Show", .show);
             show.enabled = s.running;
             try list.append(a, show);
@@ -281,6 +300,61 @@ pub fn build(a: Allocator, m: *const dock_model.Model, what: What, levels: Level
             return .{ .title = title, .items = try list.toOwnedSlice(a) };
         },
     }
+}
+
+// ----------------------------------------------------------------------------
+// A DockApp's own menu
+// ----------------------------------------------------------------------------
+
+/// How deep the submenus of a DockApp's menu may go.
+const max_app_menu_depth: u32 = 3;
+
+/// Where the menu file of a DockApp is: `own_dir` is the config directory.
+/// `DockApp.menu` names it (an absolute path as it is, anything else inside
+/// `dockapp-menus/`); without one it is `dockapp-menus/<name>.menu`. Null for
+/// a tile that has none to look for (a minimized window's) or a name that
+/// cannot be a file name. The file may not exist; that is not an error.
+pub fn menuPath(a: Allocator, own_dir: []const u8, app: dockapp.DockApp) Allocator.Error!?[]const u8 {
+    if (app.mini_window != 0) return null;
+    if (app.menu) |v| {
+        if (v.len == 0) return null;
+        if (v[0] == '/') return try a.dupe(u8, v);
+        if (std.mem.indexOf(u8, v, "..") != null) return null;
+        return try std.fmt.allocPrint(a, "{s}/dockapp-menus/{s}", .{ own_dir, v });
+    }
+    if (app.name.len == 0) return null;
+    const safe = try a.dupe(u8, app.name);
+    for (safe) |*ch| {
+        if (ch.* == '/' or ch.* == 0) ch.* = '_';
+    }
+    if (std.mem.eql(u8, safe, ".") or std.mem.eql(u8, safe, "..")) return null;
+    return try std.fmt.allocPrint(a, "{s}/dockapp-menus/{s}.menu", .{ own_dir, safe });
+}
+
+/// The rows of a parsed menu file: commands, submenus and separators. What
+/// only the compositor's own menu can do (the built-in commands, OPEN_MENU)
+/// is left out: a DockApp's menu starts its own programs.
+pub fn itemsFromMenu(a: Allocator, menu: *const wm_menu.Menu) Allocator.Error![]const SpecItem {
+    return itemsAt(a, menu, 0);
+}
+
+fn itemsAt(a: Allocator, menu: *const wm_menu.Menu, depth: u32) Allocator.Error![]const SpecItem {
+    var list: std.ArrayList(SpecItem) = .empty;
+    for (menu.items) |it| {
+        switch (it.action) {
+            .exec => |c| try list.append(a, .{ .label = it.label, .run = c }),
+            .shexec => |c| try list.append(a, .{ .label = it.label, .run = c, .shell = true }),
+            .separator => try list.append(a, .{ .separator = true }),
+            .submenu => |sub| {
+                if (depth >= max_app_menu_depth) continue;
+                const inner = try itemsAt(a, sub, depth + 1);
+                // A submenu with nothing in it would show as a plain row.
+                if (inner.len > 0) try list.append(a, .{ .label = it.label, .sub = inner });
+            },
+            .builtin, .open_menu, .unknown => {},
+        }
+    }
+    return list.toOwnedSlice(a);
 }
 
 // ----------------------------------------------------------------------------
@@ -398,8 +472,6 @@ fn runApp(m: *dock_model.Model, idx: usize, cmd: Cmd) Result {
 // ----------------------------------------------------------------------------
 
 const testing = std.testing;
-const dockapp = @import("dockapp.zig");
-
 fn testModel(apps: []const dockapp.DockApp, drawers: []const dockapp.DrawerInfo) !dock_model.Model {
     var m = try dock_model.Model.init(testing.allocator, .{ .apps = apps, .drawers = drawers }, &.{}, 3);
     m.layout(1000, 800, true, 0, .top_left);
@@ -438,7 +510,7 @@ test "a tile's menu: Launch needs a command, Remove icon is off for a locked til
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
 
-    const b0 = try build(arena.allocator(), &m, .{ .app = 0 }, .{ .dock = .normal, .clip = .normal });
+    const b0 = try build(arena.allocator(), &m, .{ .app = 0 }, .{ .dock = .normal, .clip = .normal }, &.{});
     try testing.expectEqualStrings("term", b0.title);
     try testing.expect(findItem(b0.items, "Launch").?.enabled);
     try testing.expect(!findItem(b0.items, "Show").?.enabled);
@@ -446,7 +518,7 @@ test "a tile's menu: Launch needs a command, Remove icon is off for a locked til
     try testing.expect(findItem(b0.items, "Remove icon").?.enabled);
     try testing.expect(findItem(b0.items, "Move Icon To") == null);
 
-    const b1 = try build(arena.allocator(), &m, .{ .app = 1 }, .{ .dock = .normal, .clip = .normal });
+    const b1 = try build(arena.allocator(), &m, .{ .app = 1 }, .{ .dock = .normal, .clip = .normal }, &.{});
     try testing.expect(!findItem(b1.items, "Launch").?.enabled);
     try testing.expect(!findItem(b1.items, "Remove icon").?.enabled);
     try testing.expect(findItem(b1.items, "Lock").?.checked);
@@ -492,7 +564,7 @@ test "the Dock's menu: the level is ticked, Position hands the change to the con
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const what: What = .{ .dock = m.scr.dock.? };
-    const b = try build(arena.allocator(), &m, what, .{ .dock = .auto, .clip = .normal });
+    const b = try build(arena.allocator(), &m, what, .{ .dock = .auto, .clip = .normal }, &.{});
     const pos = findItem(b.items, "Position").?;
     try testing.expect(pos.sub.len == 3);
     try testing.expect(findItem(pos.sub, "Auto raise & lower").?.checked);
@@ -514,7 +586,7 @@ test "Add a drawer makes one; Remove drawer takes it and its tiles away" {
     const d = m.scr.drawers.items[0];
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const b = try build(arena.allocator(), &m, .{ .drawer = d }, .{ .dock = .normal, .clip = .normal });
+    const b = try build(arena.allocator(), &m, .{ .drawer = d }, .{ .dock = .normal, .clip = .normal }, &.{});
     try testing.expectEqualStrings("Drawer 1", b.title);
     try testing.expect(findItem(b.items, "Remove drawer") != null);
 
@@ -538,7 +610,7 @@ test "the Clip's menu: Collapse and Autocollapse toggle the Clip they were opene
 
     clip.collapsed = false;
     clip.auto_collapse = false;
-    var b = try build(arena.allocator(), &m, what, .{ .dock = .normal, .clip = .top });
+    var b = try build(arena.allocator(), &m, what, .{ .dock = .normal, .clip = .top }, &.{});
     try testing.expect(findItem(b.items, "Collapse") != null);
     try testing.expect(!findItem(b.items, "Autocollapse").?.checked);
     try testing.expect(findItem(findItem(b.items, "Position").?.sub, "Keep on Top").?.checked);
@@ -547,7 +619,7 @@ test "the Clip's menu: Collapse and Autocollapse toggle the Clip they were opene
     try testing.expect(clip.collapsed);
     _ = run(&m, what, .autocollapse);
     try testing.expect(clip.auto_collapse);
-    b = try build(arena.allocator(), &m, what, .{ .dock = .normal, .clip = .normal });
+    b = try build(arena.allocator(), &m, what, .{ .dock = .normal, .clip = .normal }, &.{});
     try testing.expect(findItem(b.items, "Expand") != null);
     // Not offered for a Clip: Add a drawer.
     try testing.expect(!run(&m, what, .add_drawer).changed);
@@ -567,7 +639,7 @@ test "classify finds the tile; Move Icon To is only in a Clip tile's menu and mo
 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const b = try build(arena.allocator(), &m, .{ .app = 1 }, .{ .dock = .normal, .clip = .normal });
+    const b = try build(arena.allocator(), &m, .{ .app = 1 }, .{ .dock = .normal, .clip = .normal }, &.{});
     const mv = findItem(b.items, "Move Icon To").?;
     try testing.expectEqual(@as(usize, 4), mv.sub.len); // all + 3 workspaces
     try testing.expect(mv.sub[1].checked and !mv.sub[2].checked);
@@ -577,4 +649,57 @@ test "classify finds the tile; Move Icon To is only in a Clip tile's menu and mo
     try testing.expectEqual(@as(?u32, 2), m.slot(1).?.app.workspace);
     _ = run(&m, .{ .app = 1 }, .{ .move_to = null });
     try testing.expectEqual(@as(?u32, null), m.slot(1).?.app.workspace);
+}
+
+test "a DockApp's menu file: where it is, and what of it becomes rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const plain: dockapp.DockApp = .{ .name = "wl-clock.WlClock", .command = &.{"wl-clock"} };
+    try testing.expectEqualStrings("/c/dockapp-menus/wl-clock.WlClock.menu", (try menuPath(a, "/c", plain)).?);
+    const slash: dockapp.DockApp = .{ .name = "a/b", .command = &.{"x"} };
+    try testing.expectEqualStrings("/c/dockapp-menus/a_b.menu", (try menuPath(a, "/c", slash)).?);
+    const named: dockapp.DockApp = .{ .name = "x", .command = &.{"x"}, .menu = "clock.menu" };
+    try testing.expectEqualStrings("/c/dockapp-menus/clock.menu", (try menuPath(a, "/c", named)).?);
+    const abs: dockapp.DockApp = .{ .name = "x", .command = &.{"x"}, .menu = "/opt/x/x.menu" };
+    try testing.expectEqualStrings("/opt/x/x.menu", (try menuPath(a, "/c", abs)).?);
+    const up: dockapp.DockApp = .{ .name = "x", .command = &.{"x"}, .menu = "../../etc/passwd" };
+    try testing.expect((try menuPath(a, "/c", up)) == null);
+    const mini: dockapp.DockApp = .{ .name = "w", .command = &.{}, .mini_window = 7 };
+    try testing.expect((try menuPath(a, "/c", mini)) == null);
+
+    const parsed = try wm_menu.parse(a,
+        \\"Clock" MENU
+        \\  "12 hours" EXEC wl-clock --12h
+        \\  "-" SEPARATOR
+        \\  "Run" SHEXEC date > /tmp/x
+        \\  "Lock" LOCK_SCREEN
+        \\  "More" MENU
+        \\    "Inner" EXEC inner
+        \\  "More" END
+        \\  "Empty" MENU
+        \\  "Empty" END
+        \\"Clock" END
+    );
+    const items = try itemsFromMenu(a, parsed.menu);
+    // The built-in command and the empty submenu are gone.
+    try testing.expectEqual(@as(usize, 4), items.len);
+    try testing.expectEqualStrings("wl-clock --12h", items[0].run);
+    try testing.expect(items[1].separator);
+    try testing.expect(items[2].shell);
+    try testing.expectEqualStrings("inner", items[3].sub[0].run);
+}
+
+test "a DockApp's rows come first in its tile's menu" {
+    const apps = [_]dockapp.DockApp{.{ .name = "term", .command = &.{"xterm"} }};
+    var m = try testModel(&apps, &.{});
+    defer m.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const extra = [_]SpecItem{.{ .label = "Mine", .run = "mine" }};
+    const b = try build(arena.allocator(), &m, .{ .app = 0 }, .{ .dock = .normal, .clip = .normal }, &extra);
+    try testing.expectEqualStrings("Mine", b.items[0].label);
+    try testing.expect(b.items[1].separator);
+    try testing.expectEqualStrings("Show", b.items[2].label);
 }

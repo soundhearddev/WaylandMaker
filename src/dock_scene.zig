@@ -54,8 +54,10 @@ const dock_view = @import("dock_view.zig");
 const dockapp = @import("dockapp.zig");
 const dockhost = @import("dockhost.zig");
 const gfx = @import("gfx.zig");
+const menu_model = @import("menu_model.zig");
 const process = @import("process.zig");
 const wdock = @import("wm_dock.zig");
+const wm_menu = @import("wm_menu.zig");
 const wm_files = @import("wm_files.zig");
 
 const Server = @import("server.zig").Server;
@@ -502,10 +504,11 @@ pub const DockUi = struct {
         // until `openCustom` returns.
         var arena = std.heap.ArenaAllocator.init(ui.server.gpa);
         defer arena.deinit();
+        const extra = ui.appMenuItems(arena.allocator(), m, what);
         const built = dock_menu.build(arena.allocator(), m, what, .{
             .dock = dock_model.levelFor(cfg.dock_on_top, cfg.dock_auto_raise),
             .clip = dock_model.levelFor(cfg.clip_on_top, cfg.clip_auto_raise),
-        }) catch |err| {
+        }, extra) catch |err| {
             log.warn("dock menu not built: {t}", .{err});
             return;
         };
@@ -514,6 +517,25 @@ pub const DockUi = struct {
         ui.menu_model = m;
         ui.menu_built = wm.dock_built;
         if (!ui.server.menu_ui.openCustom(built.title, built.items)) ui.menu_what = null;
+    }
+
+    /// The rows of the DockApp's own menu file (dock_menu.zig says which), none
+    /// if there is no file or it does not parse. Read when the menu opens.
+    fn appMenuItems(ui: *DockUi, a: std.mem.Allocator, m: *const dock_model.Model, what: dock_menu.What) []const menu_model.SpecItem {
+        const idx = switch (what) {
+            .app => |i| i,
+            else => return &.{},
+        };
+        const s = m.slot(idx) orelse return &.{};
+        const own = (wm_files.ownDir(a) catch null) orelse return &.{};
+        const path = (dock_menu.menuPath(a, own, s.app) catch null) orelse return &.{};
+        // Most DockApps have no menu file: a missing one is not worth a log line.
+        const text = std.Io.Dir.readFileAlloc(std.Io.Dir.cwd(), ui.server.wm.io, path, a, .limited(64 * 1024)) catch return &.{};
+        const parsed = wm_menu.parse(a, text) catch |err| {
+            log.warn("{s}: not a menu file: {t}", .{ path, err });
+            return &.{};
+        };
+        return dock_menu.itemsFromMenu(a, parsed.menu) catch &.{};
     }
 
     /// A row of a tile menu was chosen (MenuUi calls this; the menu closes

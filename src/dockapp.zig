@@ -147,6 +147,11 @@ pub const DockApp = struct {
     /// too (never saved), is not an application (`matches` is not used for
     /// it) and goes when the window is restored (dock.zig `Model.attachWindow`).
     mini_window: u64 = 0,
+    /// The DockApp's own menu: a menu file in the format of the root menu
+    /// (see docs/DOCKAPPS.md), shown at the top of the tile's menu. A name is
+    /// looked for in `<config dir>/dockapp-menus/`; an absolute path is used
+    /// as it is. Unset: `dockapp-menus/<name>.menu` if there is one.
+    menu: ?[]const u8 = null,
 
     /// Does a window with this app_id belong to this entry (is the entry
     /// "running", and which window does a click on it focus)? Compared
@@ -448,6 +453,9 @@ fn parseWMStateEntry(arena: std.mem.Allocator, entry: plist.Value) ?DockApp {
     if (readStr(entry, "WMakerWLIcon")) |s| {
         if (s.len > 0) app.icon = s;
     }
+    if (readStr(entry, "WMakerWLMenu")) |s| {
+        if (s.len > 0) app.menu = s;
+    }
     if (readStr(entry, "WMakerWLAppId")) |s| {
         if (s.len > 0) app.app_id = s;
     }
@@ -547,6 +555,7 @@ fn writeEntry(w: *std.Io.Writer, app: DockApp, first: *bool) std.Io.Writer.Error
     if (app.lowered) try w.writeAll("        Lowered = Yes;\n");
     if (app.icon) |v| try writeQuoted(w, "WMakerWLIcon", v);
     if (app.app_id) |v| try writeQuoted(w, "WMakerWLAppId", v);
+    if (app.menu) |v| try writeQuoted(w, "WMakerWLMenu", v);
     try w.writeAll("      }");
 }
 

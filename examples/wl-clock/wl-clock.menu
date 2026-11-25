@@ -1,0 +1,11 @@
+# The own menu of a DockApp (docs/DOCKAPPS.md): copy this file to
+#   ~/.config/wmaker-wl/dockapp-menus/<name of the tile>.menu
+# Its rows are shown above Show / Launch / ... in the tile's right-click menu.
+"wl-clock" MENU
+    "Calendar"     SHEXEC xdg-open https://www.timeanddate.com/calendar/
+    "-"            SEPARATOR
+    "Set the time" MENU
+        "Time settings" EXEC gnome-control-center datetime
+        "Sync now"      SHEXEC sudo systemctl restart systemd-timesyncd
+    "Set the time" END
+"wl-clock" END

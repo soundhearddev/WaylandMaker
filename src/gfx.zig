@@ -94,6 +94,12 @@ pub const Canvas = struct {
         c.wm_draw_text(cv.cr, text.ptr, x, y, font.ptr);
     }
 
+    /// Draw in logical units from here on: one unit is `s` device pixels
+    /// (text and shapes are rendered at the device resolution, not stretched).
+    pub fn scale(cv: *Canvas, s: f64) void {
+        c.cairo_scale(cv.cr, s, s);
+    }
+
     pub fn flush(cv: *Canvas) void {
         c.cairo_surface_flush(cv.surface);
     }
@@ -412,7 +418,7 @@ pub const Fonts = struct {
 /// those of default_config.lua.
 pub var fonts: Fonts = blk: {
     var f: Fonts = .{};
-    f.set("Sans Bold 10", "Sans 10", "Sans 8");
+    f.set("Sans Bold 9", "Sans 9", "Sans 8");
     f.setDockFaces("Sans Bold 22", "Sans Bold 20");
     break :blk f;
 };

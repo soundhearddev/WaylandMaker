@@ -31,6 +31,10 @@ Window Maker. `SHORTCUT` text is shown right-aligned.
 
 `SEPARATOR` (not in Window Maker) draws a line between two groups: `("-", SEPARATOR)` or `"-" SEPARATOR`.
 
+Menus are as high as their fonts (`font_menu`, `font_menu_title`; default `Sans 9`, about Window Maker's
+12 px): a row is the text height plus 4 px, the title bar plus 6 px, the margins follow. They are drawn at the
+whole-number scale of the output they open on, so they are sharp on a scaled output.
+
 An `OPEN_MENU` directory is read when its row is first shown, not when the menu opens, so opening the root
 menu never touches the disk and a listing is never stale.
 

@@ -32,11 +32,46 @@ const fsmenu = @import("fsmenu.zig");
 const types = @import("types.zig");
 const wm_menu = @import("wm_menu.zig");
 
-pub const title_h: i32 = 22;
-pub const item_h: i32 = 20;
-pub const pad_x: i32 = 10;
-pub const arrow_w: i32 = 14;
-pub const min_menu_w: i32 = 120;
+// ---- metrics ------------------------------------------------------------------
+//
+// Window Maker's menus are as high as their font: a row is the font's height
+// plus a few pixels, the title bar likewise. The same here, so a bigger
+// `font_menu` gives a bigger menu and nothing is cut or lost in empty space
+// (the old fixed 22/20 px only fitted one size). The font heights come from
+// gfx.measureText, which caches them.
+
+/// Height of the text of `font`.
+fn fontH(font: [:0]const u8) i32 {
+    return @max(gfx.measureText("Ag", font).h, 1);
+}
+
+/// The height of the title bar.
+pub fn titleH() i32 {
+    return fontH(gfx.fonts.menuTitle()) + 6;
+}
+
+/// The height of a row.
+pub fn itemH() i32 {
+    return fontH(gfx.fonts.menuItem()) + 4;
+}
+
+/// The space left and right of a label (the tick of a checked row is drawn
+/// in the left one).
+pub fn padX() i32 {
+    return @max(8, @divTrunc(fontH(gfx.fonts.menuItem()), 2));
+}
+
+/// The room of the arrow of a submenu row.
+pub fn arrowW() i32 {
+    return @divTrunc(itemH() * 7, 10);
+}
+
+/// Where the text of a row (or of the title) starts, so that it sits in the
+/// middle of the bar.
+pub fn textY(bar_h: i32, font: [:0]const u8) i32 {
+    return @max(0, @divTrunc(bar_h - fontH(font), 2));
+}
+
 /// Space kept free above and below a menu that is taller than the output.
 const menu_margin: i32 = 4;
 /// A level shows at most this many rows; more is a broken menu file.
@@ -102,6 +137,11 @@ pub const SpecItem = struct {
     separator: bool = false,
     /// Not empty: the row opens a submenu of these rows, titled with `label`.
     sub: []const SpecItem = &.{},
+    /// Not empty: the row runs this command (`shell`: through /bin/sh) and
+    /// gives `Effect.exec` / `Effect.shexec`, not `Effect.custom`. A menu a
+    /// DockApp brings along is made of such rows.
+    run: []const u8 = "",
+    shell: bool = false,
 };
 
 pub const Level = struct {
@@ -245,7 +285,7 @@ pub const Menu = struct {
         fitToBounds(lvl, bounds);
         // Window Maker puts the title bar's middle at the pointer.
         lvl.x = x - @divTrunc(lvl.w, 2);
-        lvl.y = y - @divTrunc(title_h, 2);
+        lvl.y = y - @divTrunc(titleH(), 2);
         clampToBounds(lvl, bounds);
         lvl.open = true;
         lvl.dirty = true;
@@ -329,6 +369,14 @@ pub const Menu = struct {
             if (it.sub.len > 0) {
                 const child = try m.buildSpecLevel(it.label, it.sub);
                 try rows.append(m.a(), .{ .label = label, .enabled = it.enabled, .kind = .{ .submenu = child } });
+            } else if (it.run.len > 0) {
+                const cmd = try m.a().dupe(u8, it.run);
+                try rows.append(m.a(), .{
+                    .label = label,
+                    .enabled = it.enabled,
+                    .checked = it.checked,
+                    .kind = if (it.shell) .{ .shexec = cmd } else .{ .exec = cmd },
+                });
             } else {
                 try rows.append(m.a(), .{ .label = label, .enabled = it.enabled, .checked = it.checked, .kind = .{ .custom = it.id } });
             }
@@ -678,7 +726,7 @@ pub const Menu = struct {
         cl.dirty = true;
         const right_x = pl.x + pl.w - 2;
         const left_x = pl.x - cl.w + 2;
-        cl.y = pl.y + @as(i32, @intCast(row -| pl.scroll)) * item_h;
+        cl.y = pl.y + @as(i32, @intCast(row -| pl.scroll)) * itemH();
         fitToBounds(cl, m.bounds);
         // `menu_submenu_align` is the side tried first; flip to the other one
         // when the submenu would leave the output on that side.
@@ -724,15 +772,15 @@ pub const Menu = struct {
 // ---- geometry ----------------------------------------------------------------
 
 pub fn measure(lvl: *Level) void {
-    var w: i32 = gfx.measureText(lvl.title, gfx.fonts.menuTitle()).w + 2 * pad_x;
+    var w: i32 = gfx.measureText(lvl.title, gfx.fonts.menuTitle()).w + 2 * padX();
     for (lvl.rows) |r| {
-        var rw = gfx.measureText(r.label, gfx.fonts.menuItem()).w + 2 * pad_x;
-        if (r.shortcut) |s| rw += gfx.measureText(s, gfx.fonts.menuItem()).w + 2 * pad_x;
-        if (r.isSub()) rw += arrow_w;
+        var rw = gfx.measureText(r.label, gfx.fonts.menuItem()).w + 2 * padX();
+        if (r.shortcut) |s| rw += gfx.measureText(s, gfx.fonts.menuItem()).w + 2 * padX();
+        if (r.isSub()) rw += arrowW();
         w = @max(w, rw);
     }
-    lvl.w = @max(w, min_menu_w);
-    lvl.h = title_h + @as(i32, @intCast(lvl.rows.len)) * item_h + 2;
+    lvl.w = w;
+    lvl.h = titleH() + @as(i32, @intCast(lvl.rows.len)) * itemH() + 2;
     lvl.visible = lvl.rows.len;
     lvl.scroll = 0;
 }
@@ -744,7 +792,7 @@ pub fn shown(lvl: *const Level) usize {
 
 /// A level taller than its output is cut to what fits and scrolls.
 pub fn fitToBounds(lvl: *Level, bounds: types.Rect) void {
-    const natural = title_h + @as(i32, @intCast(lvl.rows.len)) * item_h + 2;
+    const natural = titleH() + @as(i32, @intCast(lvl.rows.len)) * itemH() + 2;
     const room = bounds.h - 2 * menu_margin;
     if (bounds.h <= 0 or natural <= room) {
         lvl.h = natural;
@@ -752,9 +800,9 @@ pub fn fitToBounds(lvl: *Level, bounds: types.Rect) void {
         lvl.scroll = 0;
         return;
     }
-    const fit: usize = @intCast(@max(1, @divTrunc(room - title_h - 2, item_h)));
+    const fit: usize = @intCast(@max(1, @divTrunc(room - titleH() - 2, itemH())));
     lvl.visible = @min(fit, lvl.rows.len);
-    lvl.h = title_h + @as(i32, @intCast(lvl.visible)) * item_h + 2;
+    lvl.h = titleH() + @as(i32, @intCast(lvl.visible)) * itemH() + 2;
     lvl.scroll = @min(lvl.scroll, lvl.rows.len - lvl.visible);
 }
 
@@ -777,8 +825,8 @@ fn ensureVisible(lvl: *Level, idx: usize) void {
 
 /// The enabled row at a y inside the level (0 = its top edge).
 pub fn rowAt(lvl: *const Level, y: i32) ?usize {
-    if (y < title_h) return null;
-    const k: usize = @intCast(@divTrunc(y - title_h, item_h));
+    if (y < titleH()) return null;
+    const k: usize = @intCast(@divTrunc(y - titleH(), itemH()));
     if (k >= shown(lvl)) return null;
     const i = lvl.scroll + k;
     if (i >= lvl.rows.len) return null;
@@ -819,8 +867,8 @@ test "menu layout: height follows the row count, width follows the text" {
         .{ .label = "A much longer entry than the others", .kind = .none },
     };
     const l = testLevel(&rows);
-    try std.testing.expectEqual(title_h + 2 * item_h + 2, l.h);
-    try std.testing.expect(l.w > min_menu_w);
+    try std.testing.expectEqual(titleH() + 2 * itemH() + 2, l.h);
+    try std.testing.expect(l.w > 2 * padX());
 }
 
 test "rowAt maps y to rows, skips the title and disabled rows" {
@@ -831,10 +879,10 @@ test "rowAt maps y to rows, skips the title and disabled rows" {
     };
     const l = testLevel(&rows);
     try std.testing.expectEqual(@as(?usize, null), rowAt(&l, 5));
-    try std.testing.expectEqual(@as(?usize, 0), rowAt(&l, title_h + 1));
-    try std.testing.expectEqual(@as(?usize, null), rowAt(&l, title_h + item_h + 1));
-    try std.testing.expectEqual(@as(?usize, 2), rowAt(&l, title_h + 2 * item_h + 1));
-    try std.testing.expectEqual(@as(?usize, null), rowAt(&l, title_h + 3 * item_h + 1));
+    try std.testing.expectEqual(@as(?usize, 0), rowAt(&l, titleH() + 1));
+    try std.testing.expectEqual(@as(?usize, null), rowAt(&l, titleH() + itemH() + 1));
+    try std.testing.expectEqual(@as(?usize, 2), rowAt(&l, titleH() + 2 * itemH() + 1));
+    try std.testing.expectEqual(@as(?usize, null), rowAt(&l, titleH() + 3 * itemH() + 1));
 }
 
 test "clampToBounds keeps a level on its output" {
@@ -911,15 +959,15 @@ test "a click outside closes, a click on a row acts, hover opens a submenu" {
     try m.levels.append(m.gpa, child);
 
     // Hovering the submenu row opens the child next to it.
-    try std.testing.expect(m.pointerMotion(110, 100 + title_h + item_h + 2));
+    try std.testing.expect(m.pointerMotion(110, 100 + titleH() + itemH() + 2));
     try std.testing.expect(m.levels.items[1].open);
     try std.testing.expectEqual(m.levels.items[0].x + m.levels.items[0].w - 2, m.levels.items[1].x);
     // Hovering the other row closes it again.
-    try std.testing.expect(m.pointerMotion(110, 100 + title_h + 2));
+    try std.testing.expect(m.pointerMotion(110, 100 + titleH() + 2));
     try std.testing.expect(!m.levels.items[1].open);
 
     // A click on a row asks for its action; the title bar does nothing.
-    switch (m.click(110, 100 + title_h + 2, true)) {
+    switch (m.click(110, 100 + titleH() + 2, true)) {
         .builtin => |b| try std.testing.expectEqual(wm_menu.Builtin.refresh, b),
         else => return error.TestUnexpectedResult,
     }
@@ -1024,9 +1072,9 @@ test "a custom menu: ticks, ids, and a click gives the id of the row" {
     try std.testing.expectEqualStrings("Dock", top.title);
 
     // The separator and the disabled row cannot be hit.
-    try std.testing.expectEqual(@as(?usize, null), rowAt(&top, title_h + 2 * item_h + 1));
-    try std.testing.expectEqual(@as(?usize, null), rowAt(&top, title_h + 3 * item_h + 1));
-    switch (m.click(top.x + 5, top.y + title_h + item_h + 1, true)) {
+    try std.testing.expectEqual(@as(?usize, null), rowAt(&top, titleH() + 2 * itemH() + 1));
+    try std.testing.expectEqual(@as(?usize, null), rowAt(&top, titleH() + 3 * itemH() + 1));
+    switch (m.click(top.x + 5, top.y + titleH() + itemH() + 1, true)) {
         .custom => |id| try std.testing.expectEqual(@as(u32, 12), id),
         else => return error.TestUnexpectedResult,
     }
@@ -1042,7 +1090,7 @@ test "a button released on a row acts only after the pointer moved" {
     try m.openCustom(test_bounds, false, 400, 300, "Menu", &items);
     const top = m.levels.items[0];
     const row_x = top.x + 5;
-    const row_y = top.y + title_h + 1;
+    const row_y = top.y + titleH() + 1;
 
     // The release of the click that opened the menu: nothing happens.
     try std.testing.expectEqual(Effect.none, m.release(row_x, row_y));
@@ -1050,8 +1098,8 @@ test "a button released on a row acts only after the pointer moved" {
     _ = m.pointerMotion(400 + 3, 300 + 2);
     try std.testing.expectEqual(Effect.none, m.release(row_x, row_y));
     // Moved on to the second row, then let go there: that row is chosen.
-    _ = m.pointerMotion(row_x + 20, row_y + item_h + 10);
-    switch (m.release(row_x + 20, row_y + item_h + 10)) {
+    _ = m.pointerMotion(row_x + 20, row_y + itemH() + 10);
+    switch (m.release(row_x + 20, row_y + itemH() + 10)) {
         .custom => |id| try std.testing.expectEqual(@as(u32, 2), id),
         else => return error.TestUnexpectedResult,
     }
@@ -1066,4 +1114,18 @@ test "Enter on a disabled row and Right on a menu without lit row do nothing" {
     try std.testing.expectEqual(Effect.none, m.key(.right));
     try std.testing.expectEqual(Effect.none, m.key(.down));
     try std.testing.expectEqual(@as(?usize, null), m.levels.items[0].hover);
+}
+
+test "rows and title bar are as high as their fonts" {
+    const small_rows = itemH();
+    const small_title = titleH();
+    const small_pad = padX();
+    gfx.fonts.set("Sans Bold 24", "Sans 24", "Sans 8");
+    defer gfx.fonts.set("Sans Bold 9", "Sans 9", "Sans 8");
+    try std.testing.expect(itemH() > small_rows);
+    try std.testing.expect(titleH() > small_title);
+    try std.testing.expect(padX() >= small_pad);
+    // A row is its text plus a margin: nothing is cut, nothing wasted.
+    try std.testing.expectEqual(gfx.measureText("Ag", gfx.fonts.menuItem()).h + 4, itemH());
+    try std.testing.expect(textY(itemH(), gfx.fonts.menuItem()) >= 0);
 }

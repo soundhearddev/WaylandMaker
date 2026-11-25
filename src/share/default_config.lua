@@ -80,8 +80,8 @@ arrow_hot = "#ffffff"            -- the arrow under the pointer
 
 -- ---- fonts --------------------------------------------------------------------
 -- Pango font descriptions: "Family [Style] Size". Applied on the next reload.
-font_menu_title = "Sans Bold 10"   -- title bar of a menu
-font_menu = "Sans 10"              -- rows of a menu
+font_menu_title = "Sans Bold 9"    -- title bar of a menu (the menu is as high as its font)
+font_menu = "Sans 9"               -- rows of a menu (about Window Maker's 12 px)
 font_dock = "Sans 8"               -- the workspace name in the Clip
 font_dock_logo = "Sans Bold 22"    -- the "WM" of the Dock's first tile
 font_dock_number = "Sans Bold 20"  -- the workspace number in the Clip
