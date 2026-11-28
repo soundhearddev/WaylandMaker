@@ -16,9 +16,6 @@ pub const usage =
     \\options:
     \\  -n, --name NAME        app_id suffix; keep it equal to the program name (default: wl-krb)
     \\  -i, --interval SEC     read the ticket cache at least every SEC seconds, 1..3600 (default: 20)
-    \\      --image FILE       tile picture, a PNG (default: ~/.config/wl-krb/icon.png,
-    \\                         then /usr/share/wl-krb/icon.png, then a plain placeholder key)
-    \\      --font FILE        TrueType font for the text (default: Liberation Sans, FreeSans or DejaVu Sans)
     \\      --lang de|en       language of the menu (default: from $LANG)
     \\      --menu-dir DIR     where the menu file goes (default: <wmaker-wl config>/dockapp-menus)
     \\      --no-menu-file     do not write a menu file
@@ -53,8 +50,6 @@ pub const Lang = enum { auto, de, en };
 pub const Options = struct {
     name: []const u8 = "wl-krb",
     interval: u32 = 20,
-    image: ?[:0]const u8 = null,
-    font: ?[:0]const u8 = null,
     menu_dir: ?[:0]const u8 = null,
     menu_file: bool = true,
     lang: Lang = .auto,
@@ -98,12 +93,6 @@ pub fn parse(it: anytype) Error!Options {
             o.name = v;
         } else if (try value(arg, "-i", "--interval", it)) |v| {
             o.interval = try number(u32, v, 1, 3600);
-        } else if (try value(arg, "", "--image", it)) |v| {
-            if (v.len == 0) return error.InvalidValue;
-            o.image = v;
-        } else if (try value(arg, "", "--font", it)) |v| {
-            if (v.len == 0) return error.InvalidValue;
-            o.font = v;
         } else if (try value(arg, "", "--menu-dir", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.menu_dir = v;
@@ -187,14 +176,13 @@ test "defaults" {
     try std.testing.expectEqualStrings("wl-krb", o.name);
     try std.testing.expectEqual(@as(u32, 20), o.interval);
     try std.testing.expectEqualStrings("kinit -R", o.renew_cmd);
-    try std.testing.expect(o.image == null and o.demo == null and !o.auto_renew);
+    try std.testing.expect(o.demo == null and !o.auto_renew);
 }
 
 test "values, both spellings" {
-    const o = try run(&.{ "-n", "krb2", "--interval=5", "--image", "/x/i.png", "--lang", "en", "--menu-dir=/x/m", "--renew-before", "10", "--auto-renew", "--demo", "expiring" });
+    const o = try run(&.{ "-n", "krb2", "--interval=5", "--lang", "en", "--menu-dir=/x/m", "--renew-before", "10", "--auto-renew", "--demo", "expiring" });
     try std.testing.expectEqualStrings("krb2", o.name);
     try std.testing.expectEqual(@as(u32, 5), o.interval);
-    try std.testing.expectEqualStrings("/x/i.png", o.image.?);
     try std.testing.expectEqual(Lang.en, o.lang);
     try std.testing.expectEqualStrings("/x/m", o.menu_dir.?);
     try std.testing.expectEqual(@as(u32, 10), o.renew_before_min);
@@ -212,7 +200,7 @@ test "commands can be replaced" {
 test "errors" {
     try std.testing.expectError(error.HelpRequested, run(&.{"-h"}));
     try std.testing.expectError(error.UnknownOption, run(&.{"--nope"}));
-    try std.testing.expectError(error.MissingValue, run(&.{"--image"}));
+    try std.testing.expectError(error.MissingValue, run(&.{"--interval"}));
     try std.testing.expectError(error.InvalidName, run(&.{ "-n", "-bad" }));
     try std.testing.expectError(error.InvalidName, run(&.{ "-n", "a b" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "-i", "0" }));

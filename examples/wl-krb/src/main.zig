@@ -68,7 +68,7 @@ const State = struct {
     /// The side the compositor proposed (xdg_toplevel.configure).
     side: i32 = face.tile,
 
-    font: ?text.Font = null,
+    font: text.Font = undefined,
     pic: face.Picture = .{},
 
     snap: krb.Snapshot = .{},
@@ -137,13 +137,13 @@ pub fn main(init: std.process.Init) !void {
         state.menu_dir = menufile.defaultDir(&state.menu_dir_buf);
     }
 
-    // ---- font and picture (also for --snapshot) ---------------------------------
-    state.font = text.openDefault(opts.font) catch |err| blk: {
-        std.log.warn("no font found ({t}): the tile shows no time; try --font FILE", .{err});
-        break :blk null;
+    // ---- font and picture: both built in (data/font.ttf, data/icon.png) ------------
+    state.font = text.Font.open() catch |err| {
+        std.debug.print("wl-krb: cannot start FreeType: {t}\n", .{err});
+        std.process.exit(1);
     };
-    defer if (state.font != null) state.font.?.close();
-    loadPicture(&state);
+    defer state.font.close();
+    state.pic.load(state.alloc) catch |err| std.log.warn("data/icon.png is not a usable PNG: {t} (no picture)", .{err});
     defer state.pic.deinit(state.alloc);
 
     if (opts.print_menu) {
@@ -225,30 +225,6 @@ fn localeIsGerman() bool {
 }
 
 // ----------------------------------------------------------------------------
-// The tile picture: --image, ~/.config/wl-krb/icon.png, /usr/share/wl-krb/icon.png
-// ----------------------------------------------------------------------------
-
-fn loadPicture(state: *State) void {
-    if (state.opts.image) |p| {
-        state.pic.load(state.alloc, p) catch |err| std.log.warn("cannot read {s}: {t} (using the placeholder)", .{ p, err });
-        return;
-    }
-    var buf: [512]u8 = undefined;
-    if (c.getenv("XDG_CONFIG_HOME")) |x| {
-        if (std.fmt.bufPrintZ(&buf, "{s}/wl-krb/icon.png", .{std.mem.span(x)})) |p| {
-            if (state.pic.load(state.alloc, p)) |_| return else |_| {}
-        } else |_| {}
-    } else if (c.getenv("HOME")) |h| {
-        if (std.fmt.bufPrintZ(&buf, "{s}/.config/wl-krb/icon.png", .{std.mem.span(h)})) |p| {
-            if (state.pic.load(state.alloc, p)) |_| return else |_| {}
-        } else |_| {}
-    }
-    for ([_][:0]const u8{ "/usr/local/share/wl-krb/icon.png", "/usr/share/wl-krb/icon.png" }) |p| {
-        if (state.pic.load(state.alloc, p)) |_| return else |_| {}
-    }
-}
-
-// ----------------------------------------------------------------------------
 // Tickets, tile view, menu file
 // ----------------------------------------------------------------------------
 
@@ -309,7 +285,7 @@ fn snapshot(state: *State) !void {
     var px: face.Pixels = undefined;
     const cv = face.Canvas.init(&px, state.opts.size);
     state.pic.prepare(state.alloc, cv.m);
-    face.render(cv, if (state.font != null) &state.font.? else null, &state.pic, tileView(state));
+    face.render(cv, &state.font, &state.pic, tileView(state));
     writePpm(path, cv.s.px, cv.m.side, cv.m.side) catch |err| {
         std.debug.print("wl-krb: cannot write {s}: {t}\n", .{ path, err });
         std.process.exit(1);
@@ -462,7 +438,7 @@ fn redrawTile(state: *State) void {
 
     const cv = face.Canvas.init(state.tile.pixelsOf(idx), state.side);
     state.pic.prepare(state.alloc, cv.m);
-    face.render(cv, if (state.font != null) &state.font.? else null, &state.pic, view);
+    face.render(cv, &state.font, &state.pic, view);
 
     state.surface.attach(state.tile.bufs[idx].buffer, 0, 0);
     state.surface.damageBuffer(0, 0, state.side, state.side);

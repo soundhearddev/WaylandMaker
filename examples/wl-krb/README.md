@@ -30,24 +30,12 @@ Neu einlesen
 * Schlägt „Ticket erneuern“ fehl, kommt eine `notify-send`-Meldung (falls vorhanden).
 * **Auto-Erneuern** (Häkchen im Menü oder `--auto-renew`): unter `--renew-before` Minuten (Standard 30)
   läuft `kinit -R` selbst; bei Fehlschlag erscheint die Meldung als Menüzeile, nächster Versuch nach 5 Minuten.
-* Lesen per libkrb5 (MIT Kerberos), jeder ccache-Typ (FILE, KCM, KEYRING, DIR); alle 20 s (`-i`) und auf `SIGUSR1`.
+* Lesen über `klist` (MIT Kerberos, mit `LC_ALL=C` gestartet und die Ausgabe ausgewertet): jeder ccache-Typ
+  (FILE, KCM, KEYRING, DIR); alle 20 s (`-i`) und auf `SIGUSR1`. Kein Kerberos wird eingelinkt.
 * Kachelfarben: Zeit schwarz = gültig, orange = unter 15 min, rot = abgelaufen; Balken = Rest der Lebensdauer.
 
 Der Name der Kachel ist der `app_id`-Suffix (`dockapp:<name>`, Standard `wl-krb`); die Menüdatei heißt genauso.
 „Keep Icon“ speichert den Befehl `<name>`, also das Programm gleich benennen.
-
-## Das Bild
-
-Das Bild in der Kachel ist eine PNG-Datei, die du austauschst. Gesucht wird in dieser Reihenfolge:
-
-1. `--image DATEI`
-2. `$XDG_CONFIG_HOME/wl-krb/icon.png` (sonst `~/.config/wl-krb/icon.png`)
-3. `/usr/local/share/wl-krb/icon.png`, `/usr/share/wl-krb/icon.png`
-4. nichts gefunden: ein schlichter Platzhalter (graphitfarbener Schlüssel, mit Code gezeichnet)
-
-Jede PNG-Größe geht (mit Transparenz); sie wird in den oberen Bereich der Kachel eingepasst, darunter sitzen
-Zeitfeld und Balken. Ein 48×48-Icon im NeXT-Stil passt gut. `data/wl-krb.png` ist nur das Launcher-Icon.
-(Das Icon der *nicht laufenden* Kachel kommt vom Dock-Eintrag, `Icon` in WMState, nicht von wl-krb.)
 
 ## Build
 
@@ -56,28 +44,8 @@ Zeitfeld und Balken. Ein 48×48-Icon im NeXT-Stil passt gut. `data/wl-krb.png` i
     ./zig-out/bin/wl-krb --demo valid --snapshot /tmp/tile.ppm   # Kachel ohne Compositor
     ./zig-out/bin/wl-krb --demo valid --print-menu               # die Menüdatei ansehen
 
-Abhängigkeiten (Dev-Pakete): libwayland-client, wayland-protocols, libkrb5 (MIT), freetype2, libpng,
-pkg-config; zur Laufzeit `pkill`. Schrift: Liberation Sans, FreeSans oder DejaVu Sans (oder `--font DATEI`);
-ohne Schrift zeigt die Kachel keine Zeit. Mit nix: `nix-shell` (shell.nix) oder `guix shell -m manifest.scm`.
-
-Autostart: `wl-krb &` in `~/.config/wmaker-wl/autostart`. Optionen: `wl-krb --help`.
-
-## Dateien
-
-    src/main.zig      Wayland-Fenster, Schleife, Signale, Auto-Erneuern
-    src/menufile.zig  schreibt dockapp-menus/<name>.menu
-    src/krb.zig       ccache lesen (libkrb5), Zusammenfassung, Demo-Daten
-    src/face.zig      Kachel         src/icon.zig  PNG laden/skalieren (libpng)
-    src/text.zig      FreeType       src/draw.zig  Pixel-Primitive
-    src/job.zig       kinit -R im Hintergrund (Auto-Erneuern)
-    src/shmbuf.zig    wl_shm-Doppelpuffer
-    src/scale.zig     unverändert aus dem Repo (`diff src/scale.zig ../wl-clock/src/scale.zig`)
-    src/options.zig   Kommandozeile
-
-## Getestet / nicht getestet
-
-* 43 Unit-Tests (`zig build test`), u. a. der Menütext. Dass wmaker-wls eigener Parser (`wm_menu.parse`) die
-  erzeugte Datei ohne Warnung liest und die Shell-Befehle unverändert bekommt, ist geprüft.
-* ccache lesen: gegen einen echten MIT-ccache (TGT erneuerbar + Service-Tickets) und „kein Cache“.
-* Start gegen einen headless Weston (app_id, Configure, Buffer), Signale und Menüdatei im Lauf.
-* **Nicht** im echten wmaker-wl ausprobiert (Rechtsklick → Menü → Befehl), und `kinit` nicht gegen einen echten KDC.
+Zum Bauen (Dev-Pakete): libwayland-client, wayland-protocols, freetype2, libpng, pkg-config.
+**Kein Kerberos zum Bauen.** Zur Laufzeit im PATH: `klist`, `kinit`, `kdestroy` (Paket krb5, MIT) und `pkill`
+(procps). Fehlt `klist`, steht im Menü „klist nicht gefunden“. Heimdal-`klist` hat ein anderes Format und
+wird nicht verstanden. Keine Systemschrift nötig. Nix: im Ordner `nix-shell` (`shell.nix`).
+Nach einer Änderung an der Shell `rm -rf .zig-cache`.

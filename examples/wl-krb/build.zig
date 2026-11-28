@@ -37,9 +37,12 @@ pub fn build(b: *std.Build) void {
     exe_module.addCMacro("_FORTIFY_SOURCE", "0");
     exe_module.addImport("wayland", wayland_module);
     exe_module.linkSystemLibrary("wayland-client", .{});
-    exe_module.linkSystemLibrary("krb5", .{}); // ticket cache reading (MIT Kerberos 5)
-    exe_module.linkSystemLibrary("freetype2", .{}); // menu / tile text
-    exe_module.linkSystemLibrary("libpng", .{}); // the tile picture (data/wl-krb.png or --image)
+    exe_module.linkSystemLibrary("freetype2", .{}); // the tile's text
+    exe_module.linkSystemLibrary("libpng", .{}); // decodes the tile picture
+    // Built in, nothing to find at run time: the tile picture (replace data/icon.png and
+    // rebuild) and the font (data/font.ttf, Liberation Sans Bold cut down; see data/FONT-LICENSE.txt).
+    exe_module.addAnonymousImport("icon_png", .{ .root_source_file = b.path("data/icon.png") });
+    exe_module.addAnonymousImport("font_ttf", .{ .root_source_file = b.path("data/font.ttf") });
 
     const exe = b.addExecutable(.{
         .name = "wl-krb",
@@ -49,10 +52,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     b.installFile("data/wl-krb.desktop", "share/applications/wl-krb.desktop");
-    // data/wl-krb.png is the launcher icon (a picture of the tile). The picture INSIDE
-    // the tile is a different thing: drop a NeXTSTEP-style PNG into
-    // ~/.config/wl-krb/icon.png, or share/wl-krb/icon.png, or use --image.
-    b.installFile("data/wl-krb.png", "share/icons/hicolor/64x64/apps/wl-krb.png");
+    b.installFile("data/icon.png", "share/icons/hicolor/64x64/apps/wl-krb.png");
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());

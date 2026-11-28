@@ -1,11 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// Kerberos 5 ticket cache: read it (klist), boil it down to what the tile
+// shows (`Summary`, pure and unit-tested) and make fake caches for --demo.
+//
+// The tickets are read by running the user's own `klist` (MIT Kerberos) with
+// LC_ALL=C, which makes its dates "MM/DD/YY HH:MM:SS", and parsing what it
+// prints. So nothing of Kerberos is linked into wl-krb: no library, no
+// headers at build time, and every ccache type (FILE, KEYRING, KCM, DIR)
+// works as it does on the command line. Renewing, getting and destroying
+// tickets is done by kinit / kdestroy (menufile.zig, job.zig).
 
 const std = @import("std");
 
 const c = @cImport({
-    @cInclude("krb5.h");
     @cInclude("time.h");
+    @cInclude("unistd.h");
+    @cInclude("spawn.h");
+    @cInclude("poll.h");
+    @cInclude("signal.h");
+    @cInclude("sys/wait.h");
+    @cInclude("fcntl.h");
 });
+
+extern "c" var environ: [*:null]?[*:0]u8;
 
 pub const max_creds = 24;
 
@@ -152,76 +169,92 @@ pub fn unixNow() i64 {
 }
 
 // ----------------------------------------------------------------------------
-// Reading the cache
+// Reading the cache: klist
 // ----------------------------------------------------------------------------
 
-const tkt_flg_forwardable: i32 = 0x40000000;
-const tkt_flg_renewable: i32 = 0x00800000;
+/// "MM/DD/YY" + "HH:MM:SS" (klist in the C locale), local time, as Unix time.
+fn parseStamp(date: []const u8, time: []const u8) ?i64 {
+    var d = std.mem.splitScalar(u8, date, '/');
+    const mon = std.fmt.parseInt(i32, d.next() orelse return null, 10) catch return null;
+    const day = std.fmt.parseInt(i32, d.next() orelse return null, 10) catch return null;
+    const yy = std.fmt.parseInt(i32, d.next() orelse return null, 10) catch return null;
+    if (d.next() != null) return null;
+    var t = std.mem.splitScalar(u8, time, ':');
+    const hh = std.fmt.parseInt(i32, t.next() orelse return null, 10) catch return null;
+    const mm = std.fmt.parseInt(i32, t.next() orelse return null, 10) catch return null;
+    const ss = std.fmt.parseInt(i32, t.next() orelse return null, 10) catch return null;
+    if (mon < 1 or mon > 12 or day < 1 or day > 31 or hh > 24 or mm > 59 or ss > 61) return null;
 
-var ctx: c.krb5_context = null;
-
-fn unparse(p: c.krb5_principal, out: *Name) void {
-    var s: [*c]u8 = null;
-    if (c.krb5_unparse_name(ctx, p, &s) != 0 or s == null) return;
-    defer c.krb5_free_unparsed_name(ctx, s);
-    out.set(std.mem.span(s));
+    var tm: c.struct_tm = std.mem.zeroes(c.struct_tm);
+    tm.tm_year = if (yy < 100) (if (yy < 69) yy + 100 else yy) else yy - 1900; // POSIX %y
+    tm.tm_mon = mon - 1;
+    tm.tm_mday = day;
+    tm.tm_hour = hh;
+    tm.tm_min = mm;
+    tm.tm_sec = ss;
+    tm.tm_isdst = -1;
+    const r = c.mktime(&tm);
+    if (r == -1) return null;
+    return @intCast(r);
 }
 
-/// Read the default credential cache into `out`.
-pub fn read(out: *Snapshot) void {
+fn after(line: []const u8, prefix: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, line, prefix)) return null;
+    return std.mem.trim(u8, line[prefix.len..], " \t\r");
+}
+
+/// Parse the output of `LC_ALL=C klist` (MIT) into `out`.
+pub fn parse(text: []const u8, out: *Snapshot) void {
     out.* = .{};
-    if (ctx == null) {
-        if (c.krb5_init_context(&ctx) != 0) {
-            ctx = null;
-            out.status = .failed;
-            return;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var last: ?usize = null; // index of the last credential, for its "renew until"
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0) continue;
+
+        if (after(line, "Ticket cache:")) |v| {
+            out.cache.set(v);
+        } else if (after(line, "Default principal:")) |v| {
+            out.principal.set(v);
+            out.status = .ok;
+        } else if (line[0] == ' ' or line[0] == '\t') {
+            // A line that belongs to the credential above it.
+            const body = std.mem.trim(u8, line, " \t");
+            if (after(body, "renew until")) |v| {
+                var it = std.mem.tokenizeScalar(u8, v, ' ');
+                const d = it.next() orelse continue;
+                const t = it.next() orelse continue;
+                if (last != null and last.? < out.n) {
+                    if (parseStamp(d, t)) |rt| {
+                        out.creds[last.?].renew_till = rt;
+                        out.creds[last.?].renewable = true;
+                    }
+                }
+            }
+        } else if (std.ascii.isDigit(line[0])) {
+            // 11/24/26 04:14:03  11/24/26 14:14:03  krbtgt/R@R
+            var it = std.mem.tokenizeAny(u8, line, " \t");
+            const d1 = it.next() orelse continue;
+            const t1 = it.next() orelse continue;
+            const d2 = it.next() orelse continue;
+            const t2 = it.next() orelse continue;
+            const server = std.mem.trim(u8, it.rest(), " \t");
+            const start = parseStamp(d1, t1) orelse continue;
+            const end = parseStamp(d2, t2) orelse continue;
+            if (server.len == 0) continue;
+            // Entries like krb5_ccache_conf_data/fast_avail are bookkeeping.
+            if (std.mem.indexOf(u8, server, "krb5_ccache_conf_data") != null) {
+                last = null;
+                continue;
+            }
+            var cr: Cred = .{ .start = start, .end = end };
+            cr.server.set(server);
+            cr.tgt = std.mem.startsWith(u8, server, "krbtgt/");
+            const before = out.n;
+            out.add(cr);
+            last = if (out.n > before) out.n - 1 else null;
         }
     }
-
-    var cc: c.krb5_ccache = null;
-    if (c.krb5_cc_default(ctx, &cc) != 0 or cc == null) return;
-    defer _ = c.krb5_cc_close(ctx, cc);
-
-    // "TYPE:name"
-    {
-        var tmp: [192]u8 = undefined;
-        const ty = c.krb5_cc_get_type(ctx, cc);
-        const nm = c.krb5_cc_get_name(ctx, cc);
-        if (ty != null and nm != null) {
-            const s = std.fmt.bufPrint(&tmp, "{s}:{s}", .{ std.mem.span(ty), std.mem.span(nm) }) catch "";
-            out.cache.set(s);
-        }
-    }
-
-    var princ: c.krb5_principal = null;
-    if (c.krb5_cc_get_principal(ctx, cc, &princ) != 0 or princ == null) return; // empty / missing cache
-    defer c.krb5_free_principal(ctx, princ);
-    unparse(princ, &out.principal);
-    out.status = .ok;
-
-    var cur: c.krb5_cc_cursor = null;
-    if (c.krb5_cc_start_seq_get(ctx, cc, &cur) != 0) return;
-    defer _ = c.krb5_cc_end_seq_get(ctx, cc, &cur);
-
-    while (true) {
-        var cr: c.krb5_creds = undefined;
-        if (c.krb5_cc_next_cred(ctx, cc, &cur, &cr) != 0) break;
-        defer c.krb5_free_cred_contents(ctx, &cr);
-
-        var one: Cred = .{};
-        unparse(cr.server, &one.server);
-        // Entries like krb5_ccache_conf_data/fast_avail are bookkeeping.
-        if (std.mem.indexOf(u8, one.server.slice(), "krb5_ccache_conf_data") != null) continue;
-        one.start = @as(i64, cr.times.starttime);
-        if (one.start == 0) one.start = @as(i64, cr.times.authtime);
-        one.end = @as(i64, cr.times.endtime);
-        one.renew_till = @as(i64, cr.times.renew_till);
-        one.renewable = cr.ticket_flags & tkt_flg_renewable != 0;
-        one.forwardable = cr.ticket_flags & tkt_flg_forwardable != 0;
-        one.tgt = std.mem.startsWith(u8, one.server.slice(), "krbtgt/");
-        out.add(one);
-    }
-
     // TGT first, the service tickets after it, soonest to expire first.
     std.mem.sort(Cred, out.creds[0..out.n], {}, lessCred);
 }
@@ -230,6 +263,75 @@ fn lessCred(_: void, a: Cred, b: Cred) bool {
     if (a.tgt != b.tgt) return a.tgt;
     if (a.end != b.end) return a.end < b.end;
     return std.mem.order(u8, a.server.slice(), b.server.slice()) == .lt;
+}
+
+const Run = union(enum) {
+    /// klist printed this many bytes and exited 0.
+    output: usize,
+    /// klist ran and said there is no cache (exit status 1).
+    no_cache,
+    /// klist is not installed, hung, or died.
+    failed,
+};
+
+/// Run `env LC_ALL=C klist` and collect its stdout into `buf` (3 s at most).
+fn runKlist(buf: []u8) Run {
+    var fds: [2]c_int = undefined;
+    if (c.pipe(&fds) != 0) return .failed;
+    defer _ = c.close(fds[0]);
+
+    var fa: c.posix_spawn_file_actions_t = undefined;
+    if (c.posix_spawn_file_actions_init(&fa) != 0) {
+        _ = c.close(fds[1]);
+        return .failed;
+    }
+    defer _ = c.posix_spawn_file_actions_destroy(&fa);
+    _ = c.posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+    _ = c.posix_spawn_file_actions_addclose(&fa, fds[0]);
+    _ = c.posix_spawn_file_actions_addclose(&fa, fds[1]);
+    _ = c.posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", c.O_WRONLY, 0);
+
+    var argv = [_:null]?[*:0]const u8{ "env", "LC_ALL=C", "klist", null };
+    var pid: c.pid_t = 0;
+    const err = c.posix_spawnp(&pid, "env", &fa, null, @ptrCast(&argv), @ptrCast(environ));
+    _ = c.close(fds[1]);
+    if (err != 0) return .failed;
+
+    var len: usize = 0;
+    var timed_out = false;
+    while (len < buf.len) {
+        var pfd = [1]c.struct_pollfd{.{ .fd = fds[0], .events = c.POLLIN, .revents = 0 }};
+        const rc = c.poll(&pfd, 1, 3000);
+        if (rc == 0) {
+            timed_out = true;
+            break;
+        }
+        if (rc < 0) continue; // EINTR (our signals)
+        const n = c.read(fds[0], buf.ptr + len, buf.len - len);
+        if (n <= 0) break;
+        len += @intCast(n);
+    }
+    if (timed_out) _ = c.kill(pid, c.SIGKILL);
+    var status: c_int = 0;
+    _ = c.waitpid(pid, &status, 0);
+    if (timed_out) return .failed;
+
+    if ((status & 0x7f) != 0) return .failed; // killed by a signal
+    return switch ((status >> 8) & 0xff) {
+        0 => .{ .output = len },
+        1 => .no_cache,
+        else => .failed, // 127: no klist in PATH
+    };
+}
+
+/// Read the default credential cache into `out`.
+pub fn read(out: *Snapshot) void {
+    var buf: [32768]u8 = undefined;
+    switch (runKlist(&buf)) {
+        .output => |n| parse(buf[0..n], out),
+        .no_cache => out.* = .{},
+        .failed => out.* = .{ .status = .failed },
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -336,4 +438,54 @@ test "fmtTime gives something" {
 test "realm" {
     const s = demo(.valid, 1);
     try std.testing.expectEqualStrings("EXAMPLE.ORG", s.realm());
+}
+
+const sample =
+    "Ticket cache: FILE:/tmp/krb5cc_test\n" ++
+    "Default principal: alice@TEST.LOCAL\n" ++
+    "\n" ++
+    "Valid starting     Expires            Service principal\n" ++
+    "11/24/26 06:22:03  11/24/26 09:32:03  host/files.test.local@TEST.LOCAL\n" ++
+    "11/24/26 04:14:03  11/24/26 14:14:03  krbtgt/TEST.LOCAL@TEST.LOCAL\n" ++
+    "\trenew until 12/01/26 04:14:03\n" ++
+    "01/01/70 00:00:00  01/01/70 00:00:00  krb5_ccache_conf_data/fast_avail/krbtgt/TEST.LOCAL@TEST.LOCAL@X-CACHECONF:\n" ++
+    "11/24/26 06:27:03  11/24/26 11:32:03  HTTP/wiki.test.local@TEST.LOCAL\n";
+
+test "parse: real klist output" {
+    var s: Snapshot = undefined;
+    parse(sample, &s);
+    try std.testing.expectEqual(Snapshot.Status.ok, s.status);
+    try std.testing.expectEqualStrings("alice@TEST.LOCAL", s.principal.slice());
+    try std.testing.expectEqualStrings("FILE:/tmp/krb5cc_test", s.cache.slice());
+    try std.testing.expectEqual(@as(usize, 3), s.n); // bookkeeping entry left out
+    // The TGT comes first, with its renewal period; then by expiry.
+    try std.testing.expect(s.creds[0].tgt and s.creds[0].renewable);
+    try std.testing.expectEqual(@as(i64, 10 * 3600), s.creds[0].end - s.creds[0].start);
+    try std.testing.expectEqual(@as(i64, 7 * 86400), s.creds[0].renew_till - s.creds[0].start);
+    try std.testing.expectEqualStrings("host/files.test.local@TEST.LOCAL", s.creds[1].server.slice());
+    try std.testing.expect(!s.creds[1].renewable and !s.creds[2].renewable);
+    try std.testing.expectEqualStrings("HTTP/wiki.test.local@TEST.LOCAL", s.creds[2].server.slice());
+}
+
+test "parse: empty and garbage" {
+    var s: Snapshot = undefined;
+    parse("", &s);
+    try std.testing.expectEqual(Snapshot.Status.no_cache, s.status);
+    parse("klist: nonsense\n12/99/xx foo\n\tmore\n", &s);
+    try std.testing.expectEqual(@as(usize, 0), s.n);
+}
+
+test "parseStamp: two-digit years, bad input" {
+    const a = parseStamp("11/24/26", "04:14:03").?;
+    const b = parseStamp("11/25/26", "04:14:03").?;
+    try std.testing.expect(b - a >= 23 * 3600 and b - a <= 25 * 3600);
+    try std.testing.expect(parseStamp("13/01/26", "00:00:00") == null);
+    try std.testing.expect(parseStamp("11/24", "00:00:00") == null);
+    try std.testing.expect(parseStamp("11/24/26", "04:14") == null);
+}
+
+test "read runs klist (or says it has none) without crashing" {
+    var s: Snapshot = undefined;
+    read(&s);
+    try std.testing.expect(s.status == .ok or s.status == .no_cache or s.status == .failed);
 }

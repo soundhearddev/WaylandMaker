@@ -25,10 +25,10 @@ pub const Error = error{ OpenFailed, TooBig, OutOfMemory, ReadFailed };
 const png_image_version: u32 = 1;
 const png_format_bgra: u32 = 0x01 | 0x02 | 0x10; // ALPHA | COLOR | BGR
 
-pub fn loadPng(alloc: std.mem.Allocator, path: [:0]const u8) Error!Image {
+pub fn loadMemory(alloc: std.mem.Allocator, data: []const u8) Error!Image {
     var im: c.png_image = std.mem.zeroes(c.png_image);
     im.version = png_image_version;
-    if (c.png_image_begin_read_from_file(&im, path.ptr) == 0) return error.OpenFailed;
+    if (c.png_image_begin_read_from_memory(&im, data.ptr, data.len) == 0) return error.OpenFailed;
     // From here on libpng owns memory in `im` until finish_read / free.
     if (im.width == 0 or im.height == 0 or im.width > max_dim or im.height > max_dim) {
         c.png_image_free(&im);
@@ -164,6 +164,9 @@ test "scaleTo: a solid opaque picture stays solid, transparency stays transparen
     for (t) |p| try std.testing.expectEqual(@as(u32, 0), p >> 24);
 }
 
-test "loadPng: missing file is an error, not a crash" {
-    try std.testing.expectError(error.OpenFailed, loadPng(std.testing.allocator, "/nonexistent/x.png"));
+test "loadMemory: garbage is an error, not a crash; the built-in icon loads" {
+    try std.testing.expectError(error.OpenFailed, loadMemory(std.testing.allocator, "not a png"));
+    const img = try loadMemory(std.testing.allocator, @embedFile("icon_png"));
+    defer img.deinit(std.testing.allocator);
+    try std.testing.expect(img.w > 0 and img.h > 0 and img.w <= max_dim);
 }

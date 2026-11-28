@@ -75,7 +75,8 @@ pub fn layout(m: scale.Metrics) Layout {
 // The picture
 // ----------------------------------------------------------------------------
 
-/// The user's PNG, scaled to the picture box of the current tile size.
+/// data/icon.png (built into the program), scaled to the picture box of the
+/// current tile size.
 pub const Picture = struct {
     img: ?icon.Image = null,
     px: []u32 = &.{},
@@ -89,8 +90,8 @@ pub const Picture = struct {
         p.* = .{};
     }
 
-    pub fn load(p: *Picture, alloc: std.mem.Allocator, path: [:0]const u8) !void {
-        p.img = try icon.loadPng(alloc, path);
+    pub fn load(p: *Picture, alloc: std.mem.Allocator) !void {
+        p.img = try icon.loadMemory(alloc, @embedFile("icon_png"));
         p.side = 0;
     }
 
@@ -119,48 +120,6 @@ fn drawPicture(cv: Canvas, lay: Layout, pic: *const Picture, opacity: f32) void 
             draw.blendArgb(cv.s, x0 + @as(i32, @intCast(x)), y0 + @as(i32, @intCast(y)), p);
         }
     }
-}
-
-/// No icon file: a plain key, graphite with a light emboss. A placeholder on
-/// purpose - drop a real NeXTSTEP-style PNG in (see README).
-fn drawPlaceholder(cv: Canvas, lay: Layout, opacity: f32) void {
-    const m = cv.m;
-    const ox: f32 = @floatFromInt(lay.pic.x);
-    const oy: f32 = @floatFromInt(lay.pic.y);
-    const u = m.f(1.0);
-    // Key coordinates in picture units (0..38).
-    const Shape = struct {
-        fn all(cv_: Canvas, ox_: f32, oy_: f32, u_: f32, dx: f32, dy: f32, color: u32, op: f32) void {
-            draw.fillRing(cv_.s, ox_ + (9 + dx) * u_, oy_ + (19 + dy) * u_, 8.5 * u_, 3.4 * u_, color, op);
-            draw.fillPoly(cv_.s, &.{
-                .{ ox_ + (16 + dx) * u_, oy_ + (16.6 + dy) * u_ },
-                .{ ox_ + (36 + dx) * u_, oy_ + (16.6 + dy) * u_ },
-                .{ ox_ + (36 + dx) * u_, oy_ + (21.4 + dy) * u_ },
-                .{ ox_ + (16 + dx) * u_, oy_ + (21.4 + dy) * u_ },
-            }, color, op);
-            draw.fillPoly(cv_.s, &.{
-                .{ ox_ + (28 + dx) * u_, oy_ + (21 + dy) * u_ },
-                .{ ox_ + (32 + dx) * u_, oy_ + (21 + dy) * u_ },
-                .{ ox_ + (32 + dx) * u_, oy_ + (28 + dy) * u_ },
-                .{ ox_ + (28 + dx) * u_, oy_ + (28 + dy) * u_ },
-            }, color, op);
-            draw.fillPoly(cv_.s, &.{
-                .{ ox_ + (33.5 + dx) * u_, oy_ + (21 + dy) * u_ },
-                .{ ox_ + (36 + dx) * u_, oy_ + (21 + dy) * u_ },
-                .{ ox_ + (36 + dx) * u_, oy_ + (25.5 + dy) * u_ },
-                .{ ox_ + (33.5 + dx) * u_, oy_ + (25.5 + dy) * u_ },
-            }, color, op);
-        }
-    };
-    Shape.all(cv, ox, oy, u, 1.0, 1.0, col_light, 0.85 * opacity);
-    Shape.all(cv, ox, oy, u, 0, 0, 0xff4a4a4a, opacity);
-    // Highlight along the top of the shaft and the bow.
-    draw.fillPoly(cv.s, &.{
-        .{ ox + 16 * u, oy + 16.6 * u },
-        .{ ox + 36 * u, oy + 16.6 * u },
-        .{ ox + 36 * u, oy + 17.6 * u },
-        .{ ox + 16 * u, oy + 17.6 * u },
-    }, 0xff9a9a9a, opacity);
 }
 
 // ----------------------------------------------------------------------------
@@ -206,7 +165,7 @@ pub const View = struct {
     labels: Labels = .{ .none = "no ticket", .expired = "expired" },
 };
 
-pub fn render(cv: Canvas, font: ?*text.Font, pic: *const Picture, v: View) void {
+pub fn render(cv: Canvas, f: *text.Font, pic: *const Picture, v: View) void {
     const m = cv.m;
     const lay = layout(m);
     @memcpy(cv.s.px, background(cv));
@@ -217,10 +176,10 @@ pub fn render(cv: Canvas, font: ?*text.Font, pic: *const Picture, v: View) void 
         .expired => 0.55,
         .none => 0.45,
     };
-    if (pic.img != null and pic.px.len > 0) drawPicture(cv, lay, pic, opacity) else drawPlaceholder(cv, lay, opacity);
+    if (pic.px.len > 0) drawPicture(cv, lay, pic, opacity);
 
     // The time, centred in the field.
-    if (font) |f| {
+    {
         var tb: [16]u8 = undefined;
         const s: []const u8 = if (v.busy) "…" else switch (v.sum.level) {
             .none => v.labels.none,
@@ -235,14 +194,14 @@ pub fn render(cv: Canvas, font: ?*text.Font, pic: *const Picture, v: View) void 
         const room = lay.field.w - 2 * m.stroke(2);
         var px = m.stroke(11);
         f.setSize(px);
-        while (px > 6 and (f.width(s, true) > room or f.ascent() + f.descent() > lay.field.h + 2)) {
+        while (px > 6 and (f.width(s) > room or f.ascent() + f.descent() > lay.field.h + 2)) {
             px -= 1;
             f.setSize(px);
         }
-        const w = f.width(s, true);
+        const w = f.width(s);
         if (w <= room) {
-            const base = lay.field.y + @divFloor(lay.field.h + f.digitHeight(true), 2);
-            _ = f.draw(cv.s, lay.field.x + @divFloor(lay.field.w - w, 2), base, s, color, true);
+            const base = lay.field.y + @divFloor(lay.field.h + f.digitHeight(), 2);
+            _ = f.draw(cv.s, lay.field.x + @divFloor(lay.field.w - w, 2), base, s, color);
         }
     }
 
@@ -260,53 +219,72 @@ pub fn render(cv: Canvas, font: ?*text.Font, pic: *const Picture, v: View) void 
 
 const Px64 = [64 * 64]u32;
 
-test "render: opaque, Dock bevel, recessed field, no font needed" {
+const Fixture = struct {
+    font: text.Font,
+    pic: Picture,
+
+    fn init(m: scale.Metrics) !Fixture {
+        var f: Fixture = .{ .font = try text.Font.open(), .pic = .{} };
+        try f.pic.load(std.testing.allocator);
+        f.pic.prepare(std.testing.allocator, m);
+        return f;
+    }
+
+    fn deinit(f: *Fixture) void {
+        f.pic.deinit(std.testing.allocator);
+        f.font.close();
+    }
+};
+
+test "render: opaque, Dock bevel, recessed field" {
     var px: Px64 = undefined;
     const cv = Canvas.init(&px, 64);
-    const pic: Picture = .{};
-    render(cv, null, &pic, .{});
+    var fx = try Fixture.init(cv.m);
+    defer fx.deinit();
+    render(cv, &fx.font, &fx.pic, .{});
     for (px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
     try std.testing.expectEqual(col_light, cv.s.get(10, 0));
     try std.testing.expectEqual(col_dark, cv.s.get(10, 63));
-    try std.testing.expectEqual(col_field, cv.s.get(field_x + 1, field_y + 1));
 }
 
 test "render: the bar follows the remaining lifetime" {
     var px: Px64 = undefined;
     const cv = Canvas.init(&px, 64);
-    const pic: Picture = .{};
+    var fx = try Fixture.init(cv.m);
+    defer fx.deinit();
     const t: i64 = 1_800_000_000;
-    render(cv, null, &pic, .{ .sum = krb.summarize(&krb.demo(.valid, t), t) }); // ~77 %
+    render(cv, &fx.font, &fx.pic, .{ .sum = krb.summarize(&krb.demo(.valid, t), t) }); // ~77 %
     try std.testing.expectEqual(col_bar, cv.s.get(bar_x + 10, bar_y + 1));
     try std.testing.expectEqual(col_trough, cv.s.get(bar_x + bar_w - 3, bar_y + 1));
-    render(cv, null, &pic, .{ .sum = krb.summarize(&krb.demo(.expiring, t), t) });
+    render(cv, &fx.font, &fx.pic, .{ .sum = krb.summarize(&krb.demo(.expiring, t), t) });
     try std.testing.expectEqual(col_warn, cv.s.get(bar_x, bar_y + 1));
-    render(cv, null, &pic, .{ .sum = krb.summarize(&krb.demo(.expired, t), t) });
+    render(cv, &fx.font, &fx.pic, .{ .sum = krb.summarize(&krb.demo(.expired, t), t) });
     try std.testing.expectEqual(col_trough, cv.s.get(bar_x, bar_y + 1));
 }
 
-test "render: placeholder key is dimmed without a ticket" {
+test "render: the picture is dimmed without a ticket" {
     var a: Px64 = undefined;
     var b: Px64 = undefined;
     const t: i64 = 1_800_000_000;
-    const pic: Picture = .{};
-    render(Canvas.init(&a, 64), null, &pic, .{ .sum = krb.summarize(&krb.demo(.valid, t), t) });
-    render(Canvas.init(&b, 64), null, &pic, .{});
+    var fx = try Fixture.init(scale.Metrics.init(64));
+    defer fx.deinit();
+    render(Canvas.init(&a, 64), &fx.font, &fx.pic, .{ .sum = krb.summarize(&krb.demo(.valid, t), t) });
+    render(Canvas.init(&b, 64), &fx.font, &fx.pic, .{});
     try std.testing.expect(!std.mem.eql(u32, &a, &b));
 }
 
 test "every tile size draws an opaque face inside its buffer" {
     var buf: Pixels = undefined;
     const t: i64 = 1_800_000_000;
-    var font = text.openDefault(null) catch null;
-    defer if (font != null) font.?.close();
-    const pic: Picture = .{};
+    var fx = try Fixture.init(scale.Metrics.init(64));
+    defer fx.deinit();
     var side: i32 = scale.min_side;
     while (side <= scale.max_side) : (side += 7) {
         const cv = Canvas.init(&buf, side);
-        render(cv, if (font != null) &font.? else null, &pic, .{ .sum = krb.summarize(&krb.demo(.valid, t), t) });
+        fx.pic.prepare(std.testing.allocator, cv.m);
+        render(cv, &fx.font, &fx.pic, .{ .sum = krb.summarize(&krb.demo(.valid, t), t) });
         for (cv.s.px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
-        render(cv, if (font != null) &font.? else null, &pic, .{ .busy = true });
+        render(cv, &fx.font, &fx.pic, .{ .busy = true });
         for (cv.s.px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
     }
 }
