@@ -89,3 +89,5 @@
       disable_while_typing, accel_speed, accel_profile, click_method, left_handed })` in config.lua (`config.zig`
       `PointerRule`, `Config.pointerSettings`, applied in `libinput.zig`; not run). A config reload applies the
       settings to devices that are already there.
+- [ ] independant drag & drop for every dockapp
+
