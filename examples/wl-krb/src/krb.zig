@@ -151,15 +151,15 @@ pub fn fmtLeft(buf: []u8, secs: i64) []const u8 {
     return std.fmt.bufPrint(buf, "<1 min", .{}) catch "";
 }
 
-/// "20:00" today, "23.11. 20:00" (de) / "11/23 20:00" (en) on another day.
-pub fn fmtTime(buf: []u8, t: i64, now: i64, german: bool) []const u8 {
+/// "20:00" today, "11/23 20:00" on another day.
+pub fn fmtTime(buf: []u8, t: i64, now: i64) []const u8 {
     var tt: c.time_t = @intCast(t);
     var nn: c.time_t = @intCast(now);
     var tm: c.struct_tm = undefined;
     var nm: c.struct_tm = undefined;
     if (c.localtime_r(&tt, &tm) == null or c.localtime_r(&nn, &nm) == null) return "";
     const same_day = tm.tm_year == nm.tm_year and tm.tm_yday == nm.tm_yday;
-    const fmt: [:0]const u8 = if (same_day) "%H:%M" else if (german) "%d.%m. %H:%M" else "%m/%d %H:%M";
+    const fmt: [:0]const u8 = if (same_day) "%H:%M" else "%m/%d %H:%M";
     const n = c.strftime(buf.ptr, buf.len, fmt.ptr, &tm);
     return buf[0..n];
 }
@@ -431,8 +431,8 @@ test "fmtLeft" {
 
 test "fmtTime gives something" {
     var b: [32]u8 = undefined;
-    try std.testing.expect(fmtTime(&b, 1_800_000_000, 1_800_000_000, true).len == 5);
-    try std.testing.expect(fmtTime(&b, 1_800_000_000, 1_800_000_000 + 3 * 86400, false).len > 5);
+    try std.testing.expect(fmtTime(&b, 1_800_000_000, 1_800_000_000).len == 5);
+    try std.testing.expect(fmtTime(&b, 1_800_000_000, 1_800_000_000 + 3 * 86400).len > 5);
 }
 
 test "realm" {

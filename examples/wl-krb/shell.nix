@@ -1,8 +1,8 @@
-# Entwicklungs-Shell nur für wl-krb:   nix-shell        (in diesem Ordner)
+# Development shell for wl-krb only:   nix-shell        (in this folder)
 #
-# Zum Bauen braucht wl-krb kein Kerberos mehr (es liest die Tickets über `klist`).
-# Zur Laufzeit müssen `klist`, `kinit`, `kdestroy` im PATH sein (Paket krb5), dazu
-# `pkill` (procps) für das Menü.
+# wl-krb needs no Kerberos to build (it reads the tickets through `klist`).
+# At run time `klist`, `kinit` and `kdestroy` must be in PATH (package krb5);
+# `notify-send` (libnotify) is optional, for the messages after menu actions.
 { pkgs ? import <nixpkgs> {} }:
 
 pkgs.mkShell {
@@ -15,10 +15,10 @@ pkgs.mkShell {
     freetype
     libpng
     stdenv.cc
-    krb5 # nur für `klist`/`kinit` beim Ausprobieren
+    krb5 # only for `klist` / `kinit` when trying it out
   ];
 
-  # pkg-config-Metadaten aus den Entwicklungs-Outputs der Pakete.
+  # pkg-config metadata from the development outputs of the packages.
   PKG_CONFIG_PATH = pkgs.lib.concatStringsSep ":" [
     (pkgs.lib.makeSearchPathOutput "dev" "lib/pkgconfig" [ pkgs.wayland pkgs.wayland-scanner ])
     (pkgs.lib.makeSearchPathOutput "dev" "share/pkgconfig" [ pkgs.wayland-protocols ])

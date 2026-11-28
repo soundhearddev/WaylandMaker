@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// The tile picture: data/icon.png, built into the program, decoded with libpng's
+// simplified API and scaled to the room the tile gives it (any size, with or
+// without transparency).
 
 const std = @import("std");
 

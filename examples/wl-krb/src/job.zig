@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// Run kinit / kdestroy (or any shell command) in the background and find out
+// how it ended. One job at a time. The child's stderr goes into a memfd, so
+// "kinit: Ticket expired while renewing credentials" can be shown in the menu.
 
 const std = @import("std");
 const linux = std.os.linux;
@@ -15,6 +19,8 @@ extern "c" var environ: [*:null]?[*:0]u8;
 pub const Result = struct {
     /// Exit status 0.
     ok: bool,
+    /// Exit status (255: killed by a signal).
+    code: u8 = 0,
     /// First line of what the command wrote to stderr (may be empty).
     message: [160]u8 = undefined,
     message_len: u8 = 0,
@@ -67,7 +73,9 @@ pub const Job = struct {
         const r = c.waitpid(j.pid, &status, c.WNOHANG);
         if (r == 0) return null;
 
-        var res: Result = .{ .ok = r == j.pid and (status & 0x7f) == 0 and ((status >> 8) & 0xff) == 0 };
+        const exited = (status & 0x7f) == 0;
+        const code: u8 = if (exited) @intCast((status >> 8) & 0xff) else 255;
+        var res: Result = .{ .ok = r == j.pid and exited and code == 0, .code = code };
         if (j.errfd >= 0) {
             var buf: [160]u8 = undefined;
             const n = c.pread(j.errfd, &buf, buf.len, 0);

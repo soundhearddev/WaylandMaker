@@ -1,7 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// The tile's menu is wmaker-wl's, not ours: the compositor owns the right
+// click on a DockApp tile and shows the rows of the menu file
+//   ~/.config/wmaker-wl/dockapp-menus/<name>.menu
+// above its own entries (docs/DOCKAPPS.md). The file is read each time the
+// menu opens, so wl-krb keeps it up to date: it rewrites it whenever the
+// tickets (or what it says about them) change.
+//
+// This file makes the text and writes it; no Wayland, no menu drawing.
+//
+//   "wl-krb" MENU
+//       "alice@EXAMPLE.ORG"             SHEXEC ... klist ...   (details)
+//       "Valid until 14:13  (7:42 left)" EXEC true
+//       "Service tickets (5)" MENU
+//           "host/files.example.org  14:13" EXEC true
+//       "Service tickets (5)" END
+//       "-" SEPARATOR
+//       "Renew ticket" SHEXEC /path/to/wl-krb --action renew
+//       ...
+//   "wl-krb" END
+//
+// The entries run `wl-krb --action NAME` (action.zig): it runs kinit / kdestroy,
+// logs what happened (log.zig), shows a notification, and pokes the running
+// wl-krb (SIGUSR1: read the tickets now; SIGUSR2: switch automatic renewal)
+// so the tile follows at once. Run straight from the compositor a command
+// would be invisible: nobody sees its output, nothing says whether it worked.
 
 const std = @import("std");
 const krb = @import("krb.zig");
+const options = @import("options.zig");
 
 const c = @cImport({
     @cInclude("stdio.h");
@@ -13,6 +40,7 @@ const c = @cImport({
 pub const Strings = struct {
     no_ticket: []const u8,
     no_cache: []const u8,
+    no_klist: []const u8,
     valid_until: []const u8, // {s} end, {s} time left
     expired_since: []const u8, // {s}
     renewable_until: []const u8, // {s}
@@ -32,30 +60,11 @@ pub const Strings = struct {
     tile_expired: []const u8,
 };
 
-pub const de: Strings = .{
-    .no_ticket = "Kein Ticket",
-    .no_cache = "Kein Ticket-Cache gefunden",
-    .valid_until = "Gültig bis {s}  (noch {s})",
-    .expired_since = "Abgelaufen seit {s}",
-    .renewable_until = "Erneuerbar bis {s}",
-    .not_renewable = "Nicht erneuerbar",
-    .services = "Dienst-Tickets ({s})",
-    .more = "… und {s} weitere",
-    .renew = "Ticket erneuern",
-    .new_ticket = "Neues Ticket holen …",
-    .destroy = "Tickets löschen",
-    .refresh = "Neu einlesen",
-    .auto_renew = "Automatisch erneuern",
-    .auto_failed = "Auto-Erneuern fehlgeschlagen: {s}",
-    .expired_short = "abgelaufen",
-    .notify_failed = "fehlgeschlagen",
-    .tile_none = "kein Ticket",
-    .tile_expired = "abgelaufen",
-};
-
+/// All the words wl-krb shows (English only).
 pub const en: Strings = .{
     .no_ticket = "No ticket",
     .no_cache = "No credential cache found",
+    .no_klist = "klist not found (package krb5)",
     .valid_until = "Valid until {s}  ({s} left)",
     .expired_since = "Expired since {s}",
     .renewable_until = "Renewable until {s}",
@@ -77,16 +86,16 @@ pub const en: Strings = .{
 pub const Opts = struct {
     /// The tile's name = the menu's title.
     name: []const u8 = "wl-krb",
-    strings: *const Strings = &de,
-    german: bool = true,
     auto_renew: bool = false,
     /// What the last automatic renewal said when it failed ("" = nothing).
     error_text: []const u8 = "",
     renew_cmd: []const u8 = "kinit -R",
     kinit_cmd: []const u8 = "${TERMINAL:-xterm} -e kinit",
     destroy_cmd: []const u8 = "kdestroy",
-    /// The program's own file name (what `pkill -x` must match).
+    /// The program's own file name (the process name the actions look for).
     exe: []const u8 = "wl-krb",
+    /// Its full path: the menu entries run `<exe_path> --action ...`.
+    exe_path: []const u8 = "wl-krb",
 };
 
 /// Service tickets listed in the submenu.
@@ -100,7 +109,7 @@ pub const Text = struct {
         return t.buf[0..t.len];
     }
 
-    fn raw(t: *Text, s: []const u8) void {
+    pub fn raw(t: *Text, s: []const u8) void {
         const n = @min(s.len, t.buf.len - t.len);
         @memcpy(t.buf[t.len..][0..n], s[0..n]);
         t.len += n;
@@ -114,7 +123,7 @@ pub const Text = struct {
     }
 
     /// `template` with each "{s}" replaced by the next of `args`.
-    fn subst(t: *Text, template: []const u8, args: []const []const u8) void {
+    pub fn subst(t: *Text, template: []const u8, args: []const []const u8) void {
         var i: usize = 0;
         var ai: usize = 0;
         while (i < template.len) {
@@ -152,21 +161,48 @@ pub const Text = struct {
     }
 };
 
-/// An action: the command, then a poke of the running wl-krb.
-fn actionCmd(buf: []u8, cmd: []const u8, signal: []const u8, exe: []const u8, notify: ?[]const u8) []const u8 {
-    if (notify) |msg| {
-        return std.fmt.bufPrint(buf, "{s} || notify-send -u critical Kerberos '{s}' 2>/dev/null; pkill -{s} -x {s}", .{ cmd, msg, signal, exe }) catch "";
-    }
-    return std.fmt.bufPrint(buf, "{s}; pkill -{s} -x {s}", .{ cmd, signal, exe }) catch "";
+/// Single-quote `s` for sh.
+pub fn shq(buf: []u8, s: []const u8) []const u8 {
+    var n: usize = 0;
+    const put = struct {
+        fn f(b: []u8, len: *usize, piece: []const u8) void {
+            const k = @min(piece.len, b.len - len.*);
+            @memcpy(b[len.*..][0..k], piece[0..k]);
+            len.* += k;
+        }
+    }.f;
+    put(buf, &n, "'");
+    for (s) |ch| put(buf, &n, if (ch == '\'') "'\\''" else &[1]u8{ch});
+    put(buf, &n, "'");
+    return buf[0..n];
+}
+
+/// `<exe> --action NAME` plus the command options that differ from the defaults,
+/// so the action process does what this wl-krb was told to do.
+fn actionCmd(buf: []u8, a: options.Action, o: Opts) []const u8 {
+    const d: options.Options = .{};
+    var n: usize = 0;
+    var q: [512]u8 = undefined;
+    const add = struct {
+        fn f(b: []u8, len: *usize, comptime fmt: []const u8, args: anytype) void {
+            const s = std.fmt.bufPrint(b[len.*..], fmt, args) catch return;
+            len.* += s.len;
+        }
+    }.f;
+    add(buf, &n, "{s} --action {t}", .{ shq(&q, o.exe_path), a });
+    if (!std.mem.eql(u8, o.renew_cmd, d.renew_cmd)) add(buf, &n, " --renew-cmd {s}", .{shq(&q, o.renew_cmd)});
+    if (!std.mem.eql(u8, o.kinit_cmd, d.kinit_cmd)) add(buf, &n, " --kinit-cmd {s}", .{shq(&q, o.kinit_cmd)});
+    if (!std.mem.eql(u8, o.destroy_cmd, d.destroy_cmd)) add(buf, &n, " --destroy-cmd {s}", .{shq(&q, o.destroy_cmd)});
+    return buf[0..n];
 }
 
 pub fn build(t: *Text, snap: *const krb.Snapshot, now: i64, o: Opts) void {
     t.len = 0;
-    const st = o.strings;
+    const st = &en;
     const sum = krb.summarize(snap, now);
     var tb: [40]u8 = undefined;
     var lb: [16]u8 = undefined;
-    var cb: [512]u8 = undefined;
+    var cb: [1536]u8 = undefined;
     var lab: [320]u8 = undefined;
 
     t.quoted(o.name);
@@ -174,21 +210,22 @@ pub fn build(t: *Text, snap: *const krb.Snapshot, now: i64, o: Opts) void {
 
     // ---- the main ticket -----------------------------------------------------
     switch (snap.status) {
-        .failed, .no_cache => t.info(1, st.no_cache),
+        .failed => t.info(1, st.no_klist),
+        .no_cache => t.info(1, st.no_cache),
         .ok => {
             // The principal's row shows klist in a terminal.
             t.row(1, snap.principal.slice(), "SHEXEC", "${TERMINAL:-xterm} -e sh -c 'klist -f; echo; read -r _'");
             if (krb.mainCred(snap)) |cr| {
                 var l: Text = .{};
                 if (sum.level == .expired) {
-                    l.subst(st.expired_since, &.{krb.fmtTime(&tb, cr.end, now, o.german)});
+                    l.subst(st.expired_since, &.{krb.fmtTime(&tb, cr.end, now)});
                 } else {
-                    l.subst(st.valid_until, &.{ krb.fmtTime(&tb, cr.end, now, o.german), krb.fmtLeft(&lb, sum.left) });
+                    l.subst(st.valid_until, &.{ krb.fmtTime(&tb, cr.end, now), krb.fmtLeft(&lb, sum.left) });
                 }
                 t.info(1, l.slice());
                 if (cr.renewable and cr.renew_till > now) {
                     var r: Text = .{};
-                    r.subst(st.renewable_until, &.{krb.fmtTime(&tb, cr.renew_till, now, o.german)});
+                    r.subst(st.renewable_until, &.{krb.fmtTime(&tb, cr.renew_till, now)});
                     t.info(1, r.slice());
                 } else if (sum.level != .expired) {
                     t.info(1, st.not_renewable);
@@ -226,7 +263,7 @@ pub fn build(t: *Text, snap: *const krb.Snapshot, now: i64, o: Opts) void {
             if (realm.len > 0 and name.len > realm.len + 1 and std.mem.endsWith(u8, name, realm) and name[name.len - realm.len - 1] == '@') {
                 name = name[0 .. name.len - realm.len - 1];
             }
-            const when = if (cr.end <= now) st.expired_short else krb.fmtTime(&tb, cr.end, now, o.german);
+            const when = if (cr.end <= now) st.expired_short else krb.fmtTime(&tb, cr.end, now);
             const l = std.fmt.bufPrint(&lab, "{s}  {s}", .{ name, when }) catch name;
             t.info(2, l);
         }
@@ -243,15 +280,15 @@ pub fn build(t: *Text, snap: *const krb.Snapshot, now: i64, o: Opts) void {
 
     // ---- actions ---------------------------------------------------------------
     t.separator(1);
-    if (sum.can_renew) t.row(1, st.renew, "SHEXEC", actionCmd(&cb, o.renew_cmd, "USR1", o.exe, st.notify_failed));
-    t.row(1, st.new_ticket, "SHEXEC", actionCmd(&cb, o.kinit_cmd, "USR1", o.exe, null));
-    if (snap.status == .ok) t.row(1, st.destroy, "SHEXEC", actionCmd(&cb, o.destroy_cmd, "USR1", o.exe, null));
+    if (sum.can_renew) t.row(1, st.renew, "SHEXEC", actionCmd(&cb, .renew, o));
+    t.row(1, st.new_ticket, "SHEXEC", actionCmd(&cb, .new, o));
+    if (snap.status == .ok) t.row(1, st.destroy, "SHEXEC", actionCmd(&cb, .destroy, o));
     t.separator(1);
     var ar: Text = .{};
     ar.raw(if (o.auto_renew) "[x] " else "[ ] ");
     ar.raw(st.auto_renew);
-    t.row(1, ar.slice(), "SHEXEC", std.fmt.bufPrint(&cb, "pkill -USR2 -x {s}", .{o.exe}) catch "");
-    t.row(1, st.refresh, "SHEXEC", std.fmt.bufPrint(&cb, "pkill -USR1 -x {s}", .{o.exe}) catch "");
+    t.row(1, ar.slice(), "SHEXEC", actionCmd(&cb, .auto, o));
+    t.row(1, st.refresh, "SHEXEC", actionCmd(&cb, .refresh, o));
 
     t.quoted(o.name);
     t.raw(" END\n");
@@ -328,28 +365,28 @@ test "valid cache: title, rows, submenu, actions, balanced MENU/END" {
     try std.testing.expect(std.mem.startsWith(u8, s, "\"wl-krb\" MENU\n"));
     try std.testing.expect(std.mem.endsWith(u8, s, "\"wl-krb\" END\n"));
     try std.testing.expect(has(s, "\"alice@EXAMPLE.ORG\" SHEXEC"));
-    try std.testing.expect(has(s, "\"Dienst-Tickets (5)\" MENU"));
+    try std.testing.expect(has(s, "\"Service tickets (5)\" MENU"));
     try std.testing.expect(has(s, "\"host/files.example.org  ")); // realm left out
-    try std.testing.expect(has(s, "\"Ticket erneuern\" SHEXEC kinit -R || notify-send"));
-    try std.testing.expect(has(s, "pkill -USR1 -x wl-krb"));
-    try std.testing.expect(has(s, "\"Tickets löschen\" SHEXEC kdestroy; pkill -USR1"));
-    try std.testing.expect(has(s, "\"[ ] Automatisch erneuern\" SHEXEC pkill -USR2 -x wl-krb"));
+    try std.testing.expect(has(s, "\"Renew ticket\" SHEXEC 'wl-krb' --action renew\n"));
+    try std.testing.expect(has(s, "\"Destroy tickets\" SHEXEC 'wl-krb' --action destroy"));
+    try std.testing.expect(has(s, "\"[ ] Renew automatically\" SHEXEC 'wl-krb' --action auto"));
+    try std.testing.expect(has(s, "\"Refresh\" SHEXEC 'wl-krb' --action refresh"));
     try std.testing.expectEqual(std.mem.count(u8, s, " MENU\n"), std.mem.count(u8, s, " END\n"));
 }
 
 test "no cache: only what can work is offered" {
     var t: Text = .{};
-    build(&t, &krb.demo(.none, T), T, .{ .strings = &en });
+    build(&t, &krb.demo(.none, T), T, .{});
     const s = t.slice();
     try std.testing.expect(has(s, "\"No credential cache found\""));
     try std.testing.expect(!has(s, "Renew ticket"));
     try std.testing.expect(!has(s, "Destroy tickets"));
-    try std.testing.expect(has(s, "\"Get new ticket …\" SHEXEC ${TERMINAL:-xterm} -e kinit"));
+    try std.testing.expect(has(s, "\"Get new ticket …\" SHEXEC 'wl-krb' --action new"));
 }
 
 test "expired ticket cannot be renewed; auto-renew state and error show" {
     var t: Text = .{};
-    build(&t, &krb.demo(.expired, T), T, .{ .strings = &en, .auto_renew = true, .error_text = "kinit: boom" });
+    build(&t, &krb.demo(.expired, T), T, .{ .auto_renew = true, .error_text = "kinit: boom" });
     const s = t.slice();
     try std.testing.expect(!has(s, "Renew ticket"));
     try std.testing.expect(has(s, "Expired since"));
@@ -365,10 +402,11 @@ test "quotes in names cannot break the file" {
     try std.testing.expect(has(t.slice(), "\"a'b@X\""));
 }
 
-test "custom commands and exe name" {
+test "custom commands travel with the action; quotes are escaped" {
     var t: Text = .{};
-    build(&t, &krb.demo(.valid, T), T, .{ .kinit_cmd = "foot kinit", .exe = "wlkrb2" });
-    try std.testing.expect(has(t.slice(), "\"Neues Ticket holen …\" SHEXEC foot kinit; pkill -USR1 -x wlkrb2"));
+    build(&t, &krb.demo(.valid, T), T, .{ .kinit_cmd = "foot kinit", .exe_path = "/opt/it's/wl-krb" });
+    try std.testing.expect(has(t.slice(), "SHEXEC '/opt/it'\\''s/wl-krb' --action new --kinit-cmd 'foot kinit'\n"));
+    try std.testing.expect(!has(t.slice(), "--renew-cmd")); // the defaults are not repeated
 }
 
 test "a very long cache is cut, not overflowed" {
@@ -381,7 +419,7 @@ test "a very long cache is cut, not overflowed" {
     var t: Text = .{};
     build(&t, &snap, T, .{});
     try std.testing.expect(t.len < t.buf.len);
-    try std.testing.expect(has(t.slice(), "… und "));
+    try std.testing.expect(has(t.slice(), "… and "));
     try std.testing.expect(std.mem.endsWith(u8, t.slice(), "\"wl-krb\" END\n"));
 }
 

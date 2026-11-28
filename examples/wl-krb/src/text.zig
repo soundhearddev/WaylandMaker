@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// The tile's text: FreeType, grayscale antialiasing. The font is built in
+// (data/font.ttf: Liberation Sans Bold, cut down to ASCII and the ellipsis; SIL OFL, see data/FONT-LICENSE.txt), so there is nothing to find or
+// configure at run time.
 
 const std = @import("std");
 const dr = @import("draw.zig");
@@ -136,8 +140,8 @@ test "the built-in font has every character the tile can show" {
     var f = try Font.open();
     defer f.close();
     f.setSize(13);
-    // Every string of the tile: figures, colon, "min", "<1 min", both languages' words.
-    for ([_][]const u8{ "0123456789:", " min", "<1 min", "kein Ticket", "abgelaufen", "no ticket", "expired", "…" }) |s| {
+    // Every string the tile can show.
+    for ([_][]const u8{ "0123456789:", " min", "<1 min", "no ticket", "expired", "…" }) |s| {
         var it = codepoints(s);
         while (it.next()) |cp| try std.testing.expect(c.FT_Get_Char_Index(f.face, cp) != 0);
     }

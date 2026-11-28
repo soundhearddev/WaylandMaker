@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// Command line of wl-krb. Pure, so it can be tested without a compositor.
+//
+// The window's app_id is "dockapp:<n>"; the default <n> is the program's own
+// name, `wl-krb`, so "Keep Icon" in wmaker-wl (which saves the command `<n>`)
+// starts it again.
 
 const std = @import("std");
 const krb = @import("krb.zig");
@@ -16,7 +22,6 @@ pub const usage =
     \\options:
     \\  -n, --name NAME        app_id suffix; keep it equal to the program name (default: wl-krb)
     \\  -i, --interval SEC     read the ticket cache at least every SEC seconds, 1..3600 (default: 20)
-    \\      --lang de|en       language of the menu (default: from $LANG)
     \\      --menu-dir DIR     where the menu file goes (default: <wmaker-wl config>/dockapp-menus)
     \\      --no-menu-file     do not write a menu file
     \\
@@ -29,8 +34,15 @@ pub const usage =
     \\      --auto-renew       start with it on
     \\      --renew-before MIN renew when less than MIN minutes are left, 1..600 (default: 30)
     \\
-    \\  -v, --verbose          print what happens to stderr
+    \\  -v, --verbose          also log DEBUG lines (everything is logged to stderr and to the log file)
     \\  -h, --help             show this text
+    \\
+    \\log file: $XDG_STATE_HOME/wl-krb/wl-krb.log (else ~/.local/state/wl-krb/wl-krb.log), "daemon" lines
+    \\from the DockApp, "action" lines from the menu entries. Watch it with: tail -f <that file>
+    \\
+    \\run by the menu entries (you rarely type this yourself):
+    \\      --action NAME      renew | new | destroy | refresh | auto: do it, log it, show a notification,
+    \\                         and tell the running wl-krb (see menufile.zig)
     \\
     \\testing, no compositor needed:
     \\      --demo STATE       made-up tickets instead of the real cache: none, valid, expiring, expired
@@ -45,14 +57,14 @@ pub const usage =
     \\
 ;
 
-pub const Lang = enum { auto, de, en };
+/// What a menu entry does (`wl-krb --action NAME`, run by the compositor).
+pub const Action = enum { renew, new, destroy, refresh, auto };
 
 pub const Options = struct {
     name: []const u8 = "wl-krb",
     interval: u32 = 20,
     menu_dir: ?[:0]const u8 = null,
     menu_file: bool = true,
-    lang: Lang = .auto,
     renew_cmd: [:0]const u8 = "kinit -R",
     kinit_cmd: [:0]const u8 = "${TERMINAL:-xterm} -e kinit",
     destroy_cmd: [:0]const u8 = "kdestroy",
@@ -62,6 +74,7 @@ pub const Options = struct {
     demo: ?krb.Level = null,
     snapshot: ?[:0]const u8 = null,
     print_menu: bool = false,
+    action: ?Action = null,
     size: u16 = 64,
 };
 
@@ -96,8 +109,6 @@ pub fn parse(it: anytype) Error!Options {
         } else if (try value(arg, "", "--menu-dir", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.menu_dir = v;
-        } else if (try value(arg, "", "--lang", it)) |v| {
-            o.lang = if (eql(v, "de")) .de else if (eql(v, "en")) .en else return error.InvalidValue;
         } else if (try value(arg, "", "--renew-cmd", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.renew_cmd = v;
@@ -109,6 +120,8 @@ pub fn parse(it: anytype) Error!Options {
             o.destroy_cmd = v;
         } else if (try value(arg, "", "--renew-before", it)) |v| {
             o.renew_before_min = try number(u32, v, 1, 600);
+        } else if (try value(arg, "", "--action", it)) |v| {
+            o.action = std.meta.stringToEnum(Action, v) orelse return error.InvalidValue;
         } else if (try value(arg, "", "--demo", it)) |v| {
             o.demo = std.meta.stringToEnum(krb.Level, v) orelse return error.InvalidValue;
         } else if (try value(arg, "", "--size", it)) |v| {
@@ -180,14 +193,19 @@ test "defaults" {
 }
 
 test "values, both spellings" {
-    const o = try run(&.{ "-n", "krb2", "--interval=5", "--lang", "en", "--menu-dir=/x/m", "--renew-before", "10", "--auto-renew", "--demo", "expiring" });
+    const o = try run(&.{ "-n", "krb2", "--interval=5", "--menu-dir=/x/m", "--renew-before", "10", "--auto-renew", "--demo", "expiring" });
     try std.testing.expectEqualStrings("krb2", o.name);
     try std.testing.expectEqual(@as(u32, 5), o.interval);
-    try std.testing.expectEqual(Lang.en, o.lang);
     try std.testing.expectEqualStrings("/x/m", o.menu_dir.?);
     try std.testing.expectEqual(@as(u32, 10), o.renew_before_min);
     try std.testing.expect(o.auto_renew);
     try std.testing.expectEqual(krb.Level.expiring, o.demo.?);
+}
+
+test "--action" {
+    try std.testing.expectEqual(Action.renew, (try run(&.{ "--action", "renew" })).action.?);
+    try std.testing.expectEqual(Action.auto, (try run(&.{"--action=auto"})).action.?);
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--action", "explode" }));
 }
 
 test "commands can be replaced" {
@@ -205,7 +223,6 @@ test "errors" {
     try std.testing.expectError(error.InvalidName, run(&.{ "-n", "a b" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "-i", "0" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "-i", "3601" }));
-    try std.testing.expectError(error.InvalidValue, run(&.{ "--lang", "fr" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "--demo", "bogus" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "--size", "15" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "--menu-dir", "" }));

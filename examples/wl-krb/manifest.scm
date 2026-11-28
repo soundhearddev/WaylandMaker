@@ -3,7 +3,7 @@
    "pkg-config"
    "wayland"
    "wayland-protocols"
-   "mit-krb5"
    "freetype"
    "libpng"
+   "mit-krb5"   ; only klist/kinit for trying it out, the build needs no Kerberos
    "gcc-toolchain"))

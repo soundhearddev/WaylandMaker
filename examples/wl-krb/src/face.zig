@@ -1,4 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// The tile: one square ARGB picture at the size of the Dock tile (16..256 px),
+// drawn at that size, not stretched (see scale.zig for the design grid).
+//
+//   +--------------+
+//   |   [picture]  |   data/icon.png (built in)
+//   | [ 7:42      ]|   time the ticket still lives (recessed field)
+//   | [#######---] |   share of the lifetime that is left
+//   +--------------+
+//
+// NeXTSTEP look: grey bevelled tile, light recessed field with black
+// Helvetica-style text. No LCD, no green.
 
 const std = @import("std");
 const draw = @import("draw.zig");

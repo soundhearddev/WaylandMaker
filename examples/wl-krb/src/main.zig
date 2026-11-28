@@ -1,4 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// wl-krb: a Kerberos 5 ticket DockApp for wmaker-wl, built on the wl-battery /
+// wl-clock DockApp recipe:
+//   1. app_id "dockapp:<n>", <n> being the program's own name.
+//   2. No size hint: the compositor proposes one whole Dock tile (`dock_size`,
+//      64 px by default); the face is drawn at exactly that size.
+// wmaker-wl does the rest (Dock tile, no frame, every workspace).
+//
+// The tile shows how long the ticket-granting ticket still lives. The menu is
+// wmaker-wl's: a right click on the tile opens the compositor's tile menu, which
+// shows the rows of `dockapp-menus/<n>.menu` above its own entries. wl-krb
+// writes that file (menufile.zig) and keeps it current; the menu's commands run
+// the user's own kinit / kdestroy and then poke wl-krb with SIGUSR1 / SIGUSR2.
+// Optionally the ticket is renewed automatically before it runs out.
+//
+// Put `wl-krb &` in ~/.config/wmaker-wl/autostart.
 
 const std = @import("std");
 const posix = std.posix;
@@ -8,9 +24,11 @@ const wl = wayland.client.wl;
 const xdg = wayland.client.xdg;
 const wp = wayland.client.wp;
 
+const action = @import("action.zig");
 const face = @import("face.zig");
 const job = @import("job.zig");
 const krb = @import("krb.zig");
+const log = @import("log.zig");
 const menufile = @import("menufile.zig");
 const options = @import("options.zig");
 const scale = @import("scale.zig");
@@ -21,6 +39,7 @@ const c = @cImport({
     @cInclude("stdio.h");
     @cInclude("stdlib.h");
     @cInclude("poll.h");
+    @cInclude("unistd.h");
 });
 
 test {
@@ -28,7 +47,9 @@ test {
     _ = @import("face.zig");
     _ = @import("icon.zig");
     _ = @import("job.zig");
+    _ = @import("action.zig");
     _ = @import("krb.zig");
+    _ = @import("log.zig");
     _ = @import("menufile.zig");
     _ = @import("options.zig");
     _ = @import("scale.zig");
@@ -47,10 +68,16 @@ const Shown = struct {
 const State = struct {
     alloc: std.mem.Allocator = undefined,
     opts: options.Options = .{},
-    strings: *const menufile.Strings = &menufile.de,
-    german: bool = true,
-    /// The program's own file name, for `pkill -x` in the menu.
+    /// The program's own file name, the process name the menu entries look for.
     exe: []const u8 = "wl-krb",
+    /// Its full path, for the menu entries (`<exe_path> --action ...`).
+    exe_path_buf: [512]u8 = undefined,
+    exe_path: []const u8 = "wl-krb",
+    /// What was last logged about the tickets (to log changes only).
+    logged_level: ?krb.Level = null,
+    logged_status: ?krb.Snapshot.Status = null,
+    logged_principal: [64]u8 = undefined,
+    logged_principal_len: usize = 0,
 
     shm: ?*wl.Shm = null,
     compositor: ?*wl.Compositor = null,
@@ -116,15 +143,11 @@ pub fn main(init: std.process.Init) !void {
     };
 
     var state: State = .{ .alloc = init.gpa, .opts = opts, .auto_renew = opts.auto_renew };
-    // `pkill -x` matches the kernel's 15-character process name.
+    // The kernel's process name is the first 15 characters.
     const base = std.fs.path.basename(argv0);
     state.exe = base[0..@min(base.len, 15)];
-    state.german = switch (opts.lang) {
-        .de => true,
-        .en => false,
-        .auto => localeIsGerman(),
-    };
-    state.strings = if (state.german) &menufile.de else &menufile.en;
+    const n = c.readlink("/proc/self/exe", &state.exe_path_buf, state.exe_path_buf.len);
+    if (n > 0) state.exe_path = state.exe_path_buf[0..@intCast(n)];
     if (opts.demo != null) {
         // Demo: the actions must not touch the real tickets.
         state.opts.renew_cmd = "sleep 1";
@@ -137,13 +160,21 @@ pub fn main(init: std.process.Init) !void {
         state.menu_dir = menufile.defaultDir(&state.menu_dir_buf);
     }
 
+    // A menu entry: do it, log it, notify, poke the running wl-krb.
+    if (opts.action) |a| {
+        log.init(opts.verbose, "action");
+        std.process.exit(action.run(a, state.opts, state.exe));
+    }
+    const logging = !opts.print_menu and opts.snapshot == null;
+    if (logging) log.init(opts.verbose, "daemon");
+
     // ---- font and picture: both built in (data/font.ttf, data/icon.png) ------------
     state.font = text.Font.open() catch |err| {
         std.debug.print("wl-krb: cannot start FreeType: {t}\n", .{err});
         std.process.exit(1);
     };
     defer state.font.close();
-    state.pic.load(state.alloc) catch |err| std.log.warn("data/icon.png is not a usable PNG: {t} (no picture)", .{err});
+    state.pic.load(state.alloc) catch |err| log.warn("data/icon.png is not a usable PNG: {t} (no picture)", .{err});
     defer state.pic.deinit(state.alloc);
 
     if (opts.print_menu) {
@@ -156,12 +187,19 @@ pub fn main(init: std.process.Init) !void {
 
     const gpa = init.gpa;
 
+    log.info("start: name={s} interval={d}s auto-renew={s} exe={s}", .{
+        opts.name, opts.interval, if (state.auto_renew) "on" else "off", state.exe_path,
+    });
+    log.info("log file: {s}", .{if (log.filePath().len > 0) log.filePath() else "(none: cannot open one)"});
+    log.info("menu file: {s}/{s}.menu{s}", .{ state.menu_dir orelse "(none)", opts.name, if (opts.menu_file) "" else " (disabled by --no-menu-file)" });
+    if (opts.demo != null) log.warn("DEMO mode: made-up tickets, the menu actions do nothing real", .{});
+
     const display = wl.Display.connect(null) catch |err| {
-        std.log.err("cannot connect to a Wayland compositor: {t}", .{err});
-        std.log.err("(is $WAYLAND_DISPLAY set? are you running inside wmaker-wl?)", .{});
+        log.err("cannot connect to a Wayland compositor: {t} (is $WAYLAND_DISPLAY set? are you running inside wmaker-wl?)", .{err});
         return err;
     };
     defer display.disconnect();
+    log.info("connected to the compositor", .{});
 
     installSignalHandlers();
 
@@ -173,7 +211,7 @@ pub fn main(init: std.process.Init) !void {
     const compositor = state.compositor orelse return error.NoWlCompositor;
     const wm_base = state.wm_base orelse return error.NoXdgWmBase;
     wm_base.setListener(*State, wmBaseListener, &state);
-    if (state.seat) |seat| seat.setListener(*State, seatListener, &state);
+    if (state.seat) |seat| seat.setListener(*State, seatListener, &state) else log.warn("the compositor offers no wl_seat: clicks on the tile will not work", .{});
 
     defer state.tile.free();
     defer state.job.abandon();
@@ -210,18 +248,12 @@ pub fn main(init: std.process.Init) !void {
         if (err != .SUCCESS) return error.DispatchFailed;
     }
 
-    try runLoop(display, &state);
-}
-
-fn localeIsGerman() bool {
-    for ([_][:0]const u8{ "LC_ALL", "LC_MESSAGES", "LANG" }) |name| {
-        if (c.getenv(name.ptr)) |v| {
-            const s = std.mem.span(v);
-            if (s.len == 0) continue;
-            return std.mem.startsWith(u8, s, "de");
-        }
-    }
-    return false;
+    log.info("window configured: tile {d}x{d}, app_id dockapp:{s}", .{ state.side, state.side, opts.name });
+    runLoop(display, &state) catch |err| {
+        log.err("event loop ended: {t}", .{err});
+        return err;
+    };
+    log.info("stopped", .{});
 }
 
 // ----------------------------------------------------------------------------
@@ -244,22 +276,50 @@ fn tileView(state: *const State) face.View {
     return .{
         .sum = state.sum,
         .busy = false,
-        .labels = .{ .none = state.strings.tile_none, .expired = state.strings.tile_expired },
+        .labels = .{ .none = menufile.en.tile_none, .expired = menufile.en.tile_expired },
     };
 }
 
 fn buildMenu(state: *State) void {
     menufile.build(&state.menu_text, &state.snap, krb.unixNow(), .{
         .name = state.opts.name,
-        .strings = state.strings,
-        .german = state.german,
         .auto_renew = state.auto_renew,
         .error_text = state.err[0..state.err_len],
         .renew_cmd = state.opts.renew_cmd,
         .kinit_cmd = state.opts.kinit_cmd,
         .destroy_cmd = state.opts.destroy_cmd,
         .exe = state.exe,
+        .exe_path = state.exe_path,
     });
+}
+
+var menu_fail_logged = false;
+
+/// Log what the tickets look like when that changed (not on every read).
+fn logTickets(state: *State) void {
+    const sum = state.sum;
+    const principal = state.snap.principal.slice();
+    const same_principal = std.mem.eql(u8, principal, state.logged_principal[0..state.logged_principal_len]);
+    if (state.logged_level == sum.level and state.logged_status == state.snap.status and same_principal) return;
+    const n = @min(principal.len, state.logged_principal.len);
+    @memcpy(state.logged_principal[0..n], principal[0..n]);
+    state.logged_principal_len = n;
+    state.logged_level = sum.level;
+    state.logged_status = state.snap.status;
+
+    var lb: [16]u8 = undefined;
+    switch (state.snap.status) {
+        .failed => log.warn("tickets: cannot run klist (not in PATH? package krb5): no ticket information", .{}),
+        .no_cache => log.info("tickets: no credential cache", .{}),
+        .ok => log.info("tickets: {s} cache={s} state={t} left={s} renewable={s} service-tickets={d}", .{
+            principal,
+            state.snap.cache.slice(),
+            sum.level,
+            krb.fmtLeft(&lb, sum.left),
+            if (sum.can_renew) "yes" else "no",
+            state.snap.n -| (if (krb.mainCred(&state.snap)) |m| @as(usize, if (m.tgt) 1 else 0) else 0),
+        }),
+    }
 }
 
 /// Rewrite the menu file if what it says changed.
@@ -271,11 +331,12 @@ fn syncMenu(state: *State) void {
     buildMenu(state);
     if (state.menu_written and std.mem.eql(u8, fresh.slice(), state.menu_text.slice())) return;
     if (menufile.write(dir, state.opts.name, state.menu_text.slice())) {
+        if (!state.menu_written) log.info("menu file written: {s}/{s}.menu (right click the tile to see it)", .{ dir, state.opts.name }) else log.debug("menu file updated", .{});
         state.menu_written = true;
-        if (state.opts.verbose) std.debug.print("wl-krb: wrote {s}/{s}.menu\n", .{ dir, state.opts.name });
     } else {
+        if (state.menu_written or !menu_fail_logged) log.err("cannot write the menu file in {s}: no menu rows for the tile", .{dir});
+        menu_fail_logged = true;
         state.menu_written = false;
-        std.log.warn("cannot write the menu file in {s}", .{dir});
     }
 }
 
@@ -361,6 +422,7 @@ fn tick(state: *State) void {
     const t = nowMs();
     if (!state.force and t < state.next_read) return;
     readCache(state);
+    logTickets(state);
     state.next_read = t + @as(i64, state.opts.interval) * 1000;
     state.force = false;
 
@@ -372,9 +434,10 @@ fn tick(state: *State) void {
         state.last_auto = krb.unixNow();
         state.err_len = 0;
         if (state.job.start(state.opts.renew_cmd)) {
-            if (state.opts.verbose) std.debug.print("wl-krb: auto-renew: {s}\n", .{state.opts.renew_cmd});
+            log.info("auto-renew: less than {d} min left, running: {s}", .{ state.opts.renew_before_min, state.opts.renew_cmd });
         } else {
             setError(state, "cannot start /bin/sh");
+            log.err("auto-renew: cannot start /bin/sh", .{});
         }
     }
     syncMenu(state);
@@ -388,16 +451,24 @@ fn setError(state: *State, msg: []const u8) void {
 
 fn pollJob(state: *State) void {
     const res = state.job.poll() orelse return;
-    if (state.opts.verbose) std.debug.print("wl-krb: auto-renew ended, ok={}\n", .{res.ok});
-    if (!res.ok) setError(state, if (res.text().len > 0) res.text() else "failed");
+    if (res.ok) {
+        log.info("auto-renew: ok", .{});
+    } else {
+        log.warn("auto-renew failed (exit {d}){s}{s}", .{ res.code, if (res.text().len > 0) ": " else "", res.text() });
+        setError(state, if (res.text().len > 0) res.text() else "failed");
+    }
     state.force = true;
 }
 
 /// What event callbacks and signals asked for.
 fn handlePending(state: *State) void {
-    if (poke.swap(false, .monotonic)) state.force = true; // SIGUSR1
+    if (poke.swap(false, .monotonic)) { // SIGUSR1
+        log.info("SIGUSR1 (from the menu): reading the tickets now", .{});
+        state.force = true;
+    }
     if (toggle.swap(false, .monotonic)) { // SIGUSR2
         state.auto_renew = !state.auto_renew;
+        log.info("SIGUSR2 (from the menu): automatic renewal is now {s}", .{if (state.auto_renew) "on" else "off"});
         state.last_auto = 0;
         state.force = true;
     }
@@ -406,11 +477,18 @@ fn handlePending(state: *State) void {
         // A click on the tile: renew now if that can work, else just look again.
         if (state.sum.can_renew and !state.job.running()) {
             state.err_len = 0;
-            if (!state.job.start(state.opts.renew_cmd)) setError(state, "cannot start /bin/sh");
+            log.info("click on the tile: renewing, running: {s}", .{state.opts.renew_cmd});
+            if (!state.job.start(state.opts.renew_cmd)) {
+                setError(state, "cannot start /bin/sh");
+                log.err("cannot start /bin/sh", .{});
+            }
+        } else {
+            log.info("click on the tile: nothing to renew ({s}), reading the tickets again", .{if (state.job.running()) "a renewal is running" else "no renewable ticket"});
         }
         state.force = true;
     }
     if (state.want_refresh) {
+        log.info("middle click on the tile: reading the tickets again", .{});
         state.want_refresh = false;
         state.force = true;
     }
@@ -429,7 +507,7 @@ fn redrawTile(state: *State) void {
     }
     const shm = state.shm orelse return;
     state.tile.ensure(shm, state.side, state.side) catch |err| {
-        std.log.err("cannot make the {d}x{d} buffers: {t}", .{ state.side, state.side, err });
+        log.err("cannot make the {d}x{d} buffers: {t}", .{ state.side, state.side, err });
         return;
     };
     // Both buffers with the compositor: wait for a `release` (the loop wakes
@@ -446,7 +524,7 @@ fn redrawTile(state: *State) void {
     state.tile.bufs[idx].busy = true;
     state.shown = .{ .sum = view.sum };
     state.dirty = false;
-    if (state.opts.verbose) std.debug.print("wl-krb: draw {t} left={d}s\n", .{ view.sum.level, view.sum.left });
+    log.debug("tile drawn: {t}, {d}s left", .{ view.sum.level, view.sum.left });
 }
 
 // ----------------------------------------------------------------------------
@@ -493,23 +571,23 @@ fn registryListener(registry: *wl.Registry, event: wl.Registry.Event, state: *St
 
             if (eql(u8, name, std.mem.span(wl.Compositor.interface.name))) {
                 state.compositor = registry.bind(g.name, wl.Compositor, @min(g.version, 4)) catch |err| {
-                    std.log.err("bind wl_compositor: {t}", .{err});
+                    log.err("bind wl_compositor: {t}", .{err});
                     return;
                 };
             } else if (eql(u8, name, std.mem.span(wl.Shm.interface.name))) {
                 state.shm = registry.bind(g.name, wl.Shm, 1) catch |err| {
-                    std.log.err("bind wl_shm: {t}", .{err});
+                    log.err("bind wl_shm: {t}", .{err});
                     return;
                 };
             } else if (eql(u8, name, std.mem.span(xdg.WmBase.interface.name))) {
                 state.wm_base = registry.bind(g.name, xdg.WmBase, @min(g.version, 3)) catch |err| {
-                    std.log.err("bind xdg_wm_base: {t}", .{err});
+                    log.err("bind xdg_wm_base: {t}", .{err});
                     return;
                 };
             } else if (eql(u8, name, std.mem.span(wl.Seat.interface.name))) {
                 if (state.seat == null) {
                     state.seat = registry.bind(g.name, wl.Seat, @min(g.version, 5)) catch |err| {
-                        std.log.err("bind wl_seat: {t}", .{err});
+                        log.err("bind wl_seat: {t}", .{err});
                         return;
                     };
                 }
@@ -541,11 +619,15 @@ fn toplevelListener(_: *xdg.Toplevel, event: xdg.Toplevel.Event, state: *State) 
         .configure => |cfg| {
             const side = scale.proposedSide(cfg.width, cfg.height, face.native);
             if (side != state.side) {
+                log.info("the compositor proposes a {d}x{d} tile", .{ side, side });
                 state.side = side;
                 state.dirty = true;
             }
         },
-        .close => state.running = false,
+        .close => {
+            log.info("the compositor asked the window to close", .{});
+            state.running = false;
+        },
     }
 }
 
@@ -554,10 +636,11 @@ fn seatListener(seat: *wl.Seat, event: wl.Seat.Event, state: *State) void {
         .capabilities => |caps| {
             if (caps.capabilities.pointer and state.pointer == null) {
                 const pointer = seat.getPointer() catch |err| {
-                    std.log.err("wl_seat.get_pointer: {t}", .{err});
+                    log.err("wl_seat.get_pointer: {t}", .{err});
                     return;
                 };
                 state.pointer = pointer;
+                log.debug("pointer found: clicks on the tile work (left = renew, middle = read again)", .{});
                 pointer.setListener(*State, pointerListener, state);
                 if (state.cursor_manager) |mgr| state.cursor_device = mgr.getPointer(pointer) catch null;
             }

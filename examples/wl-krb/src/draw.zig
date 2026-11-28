@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// Pixel primitives on an ARGB surface (tile and menu both use them):
+// colour mixing, rectangles, bevels, antialiased polygons and rings.
+// No Wayland, no libc: unit-testable.
 
 const std = @import("std");
 
