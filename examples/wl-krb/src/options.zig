@@ -14,8 +14,10 @@ pub const usage =
     \\usage: wl-krb [options]
     \\
     \\A Kerberos 5 ticket DockApp for the dock of wmaker-wl. The tile shows how
-    \\long the ticket-granting ticket still lives; a click opens a menu with the
-    \\tickets and the actions renew / get new ticket / destroy.
+    \\long the ticket-granting ticket still lives. The tickets and the actions
+    \\(renew / get new ticket / destroy) are in the tile's right-click menu: that
+    \\menu is wmaker-wl's own, wl-krb only keeps its menu file up to date
+    \\(~/.config/wmaker-wl/dockapp-menus/<name>.menu).
     \\
     \\options:
     \\  -n, --name NAME        app_id suffix; keep it equal to the program name (default: wl-krb)
@@ -23,8 +25,9 @@ pub const usage =
     \\      --image FILE       tile picture, a PNG (default: ~/.config/wl-krb/icon.png,
     \\                         then /usr/share/wl-krb/icon.png, then a plain placeholder key)
     \\      --font FILE        TrueType font for the text (default: Liberation Sans, FreeSans or DejaVu Sans)
-    \\      --font-size PX     menu text size, 9..32 (default: 13)
     \\      --lang de|en       language of the menu (default: from $LANG)
+    \\      --menu-dir DIR     where the menu file goes (default: <wmaker-wl config>/dockapp-menus)
+    \\      --no-menu-file     do not write a menu file
     \\
     \\commands (run with /bin/sh -c; kinit and kdestroy come from your own PATH):
     \\      --renew-cmd CMD    renew the ticket        (default: kinit -R)
@@ -41,11 +44,13 @@ pub const usage =
     \\testing, no compositor needed:
     \\      --demo STATE       made-up tickets instead of the real cache: none, valid, expiring, expired
     \\      --snapshot FILE    draw the tile into FILE (PPM image) and exit
-    \\      --snapshot-menu FILE  draw the menu into FILE (PPM image) and exit
+    \\      --print-menu       print the menu file for the current tickets and exit
     \\      --size PX          tile size for --snapshot, 16..256 (default: 64)
     \\
-    \\Left or right click opens the menu, middle click renews at once.
-    \\In the menu: arrow keys, Return and Escape work as well.
+    \\Right click: the menu of wmaker-wl. Left click on the tile: renew at once (or
+    \\just re-read the tickets if there is nothing to renew); middle click: re-read.
+    \\Signals: SIGUSR1 re-reads the tickets, SIGUSR2 switches automatic renewal
+    \\(the menu entries send them).
     \\
 ;
 
@@ -56,7 +61,8 @@ pub const Options = struct {
     interval: u32 = 20,
     image: ?[:0]const u8 = null,
     font: ?[:0]const u8 = null,
-    font_size: u8 = 13,
+    menu_dir: ?[:0]const u8 = null,
+    menu_file: bool = true,
     lang: Lang = .auto,
     renew_cmd: [:0]const u8 = "kinit -R",
     kinit_cmd: [:0]const u8 = "${TERMINAL:-xterm} -e kinit",
@@ -66,7 +72,7 @@ pub const Options = struct {
     verbose: bool = false,
     demo: ?krb.Level = null,
     snapshot: ?[:0]const u8 = null,
-    snapshot_menu: ?[:0]const u8 = null,
+    print_menu: bool = false,
     size: u16 = 64,
 };
 
@@ -89,6 +95,10 @@ pub fn parse(it: anytype) Error!Options {
             o.verbose = true;
         } else if (eql(arg, "--auto-renew")) {
             o.auto_renew = true;
+        } else if (eql(arg, "--no-menu-file")) {
+            o.menu_file = false;
+        } else if (eql(arg, "--print-menu")) {
+            o.print_menu = true;
         } else if (try value(arg, "-n", "--name", it)) |v| {
             if (!validName(v)) return error.InvalidName;
             o.name = v;
@@ -100,8 +110,9 @@ pub fn parse(it: anytype) Error!Options {
         } else if (try value(arg, "", "--font", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.font = v;
-        } else if (try value(arg, "", "--font-size", it)) |v| {
-            o.font_size = try number(u8, v, 9, 32);
+        } else if (try value(arg, "", "--menu-dir", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.menu_dir = v;
         } else if (try value(arg, "", "--lang", it)) |v| {
             o.lang = if (eql(v, "de")) .de else if (eql(v, "en")) .en else return error.InvalidValue;
         } else if (try value(arg, "", "--renew-cmd", it)) |v| {
@@ -119,9 +130,6 @@ pub fn parse(it: anytype) Error!Options {
             o.demo = std.meta.stringToEnum(krb.Level, v) orelse return error.InvalidValue;
         } else if (try value(arg, "", "--size", it)) |v| {
             o.size = try number(u16, v, @intCast(scale.min_side), @intCast(scale.max_side));
-        } else if (try value(arg, "", "--snapshot-menu", it)) |v| {
-            if (v.len == 0) return error.InvalidValue;
-            o.snapshot_menu = v;
         } else if (try value(arg, "", "--snapshot", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.snapshot = v;
@@ -189,12 +197,12 @@ test "defaults" {
 }
 
 test "values, both spellings" {
-    const o = try run(&.{ "-n", "krb2", "--interval=5", "--image", "/x/i.png", "--lang", "en", "--font-size=15", "--renew-before", "10", "--auto-renew", "--demo", "expiring" });
+    const o = try run(&.{ "-n", "krb2", "--interval=5", "--image", "/x/i.png", "--lang", "en", "--menu-dir=/x/m", "--renew-before", "10", "--auto-renew", "--demo", "expiring" });
     try std.testing.expectEqualStrings("krb2", o.name);
     try std.testing.expectEqual(@as(u32, 5), o.interval);
     try std.testing.expectEqualStrings("/x/i.png", o.image.?);
     try std.testing.expectEqual(Lang.en, o.lang);
-    try std.testing.expectEqual(@as(u8, 15), o.font_size);
+    try std.testing.expectEqualStrings("/x/m", o.menu_dir.?);
     try std.testing.expectEqual(@as(u32, 10), o.renew_before_min);
     try std.testing.expect(o.auto_renew);
     try std.testing.expectEqual(krb.Level.expiring, o.demo.?);
@@ -218,5 +226,5 @@ test "errors" {
     try std.testing.expectError(error.InvalidValue, run(&.{ "--lang", "fr" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "--demo", "bogus" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "--size", "15" }));
-    try std.testing.expectError(error.InvalidValue, run(&.{ "--font-size", "5" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--menu-dir", "" }));
 }

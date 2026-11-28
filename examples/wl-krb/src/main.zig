@@ -7,11 +7,12 @@
 //      64 px by default); the face is drawn at exactly that size.
 // wmaker-wl does the rest (Dock tile, no frame, every workspace).
 //
-// The tile shows how long the ticket-granting ticket still lives. A click
-// opens a menu (an xdg_popup drawn by us, menu.zig) with the tickets and the
-// actions renew / new ticket / destroy; those run the user's own kinit and
-// kdestroy (job.zig). Optionally the ticket is renewed automatically before
-// it runs out.
+// The tile shows how long the ticket-granting ticket still lives. The menu is
+// wmaker-wl's: a right click on the tile opens the compositor's tile menu, which
+// shows the rows of `dockapp-menus/<n>.menu` above its own entries. wl-krb
+// writes that file (menufile.zig) and keeps it current; the menu's commands run
+// the user's own kinit / kdestroy and then poke wl-krb with SIGUSR1 / SIGUSR2.
+// Optionally the ticket is renewed automatically before it runs out.
 //
 // Put `wl-krb &` in ~/.config/wmaker-wl/autostart.
 
@@ -23,11 +24,10 @@ const wl = wayland.client.wl;
 const xdg = wayland.client.xdg;
 const wp = wayland.client.wp;
 
-const draw = @import("draw.zig");
 const face = @import("face.zig");
 const job = @import("job.zig");
 const krb = @import("krb.zig");
-const menu = @import("menu.zig");
+const menufile = @import("menufile.zig");
 const options = @import("options.zig");
 const scale = @import("scale.zig");
 const shmbuf = @import("shmbuf.zig");
@@ -45,7 +45,7 @@ test {
     _ = @import("icon.zig");
     _ = @import("job.zig");
     _ = @import("krb.zig");
-    _ = @import("menu.zig");
+    _ = @import("menufile.zig");
     _ = @import("options.zig");
     _ = @import("scale.zig");
     _ = @import("text.zig");
@@ -53,42 +53,20 @@ test {
 
 /// linux/input-event-codes.h
 const btn_left = 0x110;
-const btn_right = 0x111;
 const btn_middle = 0x112;
-const key_esc = 1;
-const key_enter = 28;
-const key_space = 57;
-const key_kpenter = 96;
-const key_up = 103;
-const key_down = 108;
 
 /// What the tile showed last (to redraw only when it would change).
 const Shown = struct {
     sum: krb.Summary,
-    busy: bool,
-};
-
-const JobKind = enum { renew, new_ticket, destroy, auto_renew };
-
-const Popup = struct {
-    surface: *wl.Surface,
-    xdg_surface: *xdg.Surface,
-    popup: *xdg.Popup,
-    pair: shmbuf.Pair = .{},
-    model: menu.Model = .{},
-    mt: menu.Metrics = undefined,
-    hover: ?usize = null,
-    /// The row a button press started on.
-    pressed: ?usize = null,
-    configured: bool = false,
-    dirty: bool = true,
 };
 
 const State = struct {
     alloc: std.mem.Allocator = undefined,
     opts: options.Options = .{},
-    strings: *const menu.Strings = &menu.de,
+    strings: *const menufile.Strings = &menufile.de,
     german: bool = true,
+    /// The program's own file name, for `pkill -x` in the menu.
+    exe: []const u8 = "wl-krb",
 
     shm: ?*wl.Shm = null,
     compositor: ?*wl.Compositor = null,
@@ -96,7 +74,6 @@ const State = struct {
     seat: ?*wl.Seat = null,
     cursor_manager: ?*wp.CursorShapeManagerV1 = null,
     pointer: ?*wl.Pointer = null,
-    keyboard: ?*wl.Keyboard = null,
     cursor_device: ?*wp.CursorShapeDeviceV1 = null,
 
     surface: *wl.Surface = undefined,
@@ -117,23 +94,23 @@ const State = struct {
     next_read: i64 = 0,
     force: bool = false,
 
+    /// Automatic renewal runs `kinit -R` as a background job.
     job: job.Job = .{},
-    job_kind: JobKind = .renew,
     err: [160]u8 = undefined,
     err_len: usize = 0,
     auto_renew: bool = false,
     /// Wall-clock second of the last automatic renewal attempt.
     last_auto: i64 = 0,
 
-    popup: ?Popup = null,
-    /// Where the pointer is, and the serial of its last button press (for the popup grab).
-    pointer_surface: ?*wl.Surface = null,
-    pointer_y: i32 = 0,
-    press_serial: u32 = 0,
+    /// The menu file as last written.
+    menu_text: menufile.Text = .{},
+    menu_written: bool = false,
+    menu_dir_buf: [512]u8 = undefined,
+    menu_dir: ?[]const u8 = null,
+
     /// Set from event callbacks, handled at the top of the loop.
-    want_close: bool = false,
-    pending: menu.Action = .none,
-    open_serial: ?u32 = null,
+    want_renew: bool = false,
+    want_refresh: bool = false,
 
     running: bool = true,
     configured: bool = false,
@@ -142,7 +119,7 @@ const State = struct {
 
 pub fn main(init: std.process.Init) !void {
     var args = init.minimal.args.iterate();
-    _ = args.skip(); // program name
+    const argv0 = args.next() orelse "wl-krb";
     const opts = options.parse(&args) catch |err| switch (err) {
         error.HelpRequested => {
             std.debug.print("{s}", .{options.usage});
@@ -155,29 +132,43 @@ pub fn main(init: std.process.Init) !void {
     };
 
     var state: State = .{ .alloc = init.gpa, .opts = opts, .auto_renew = opts.auto_renew };
+    // `pkill -x` matches the kernel's 15-character process name.
+    const base = std.fs.path.basename(argv0);
+    state.exe = base[0..@min(base.len, 15)];
     state.german = switch (opts.lang) {
         .de => true,
         .en => false,
         .auto => localeIsGerman(),
     };
-    state.strings = if (state.german) &menu.de else &menu.en;
+    state.strings = if (state.german) &menufile.de else &menufile.en;
     if (opts.demo != null) {
         // Demo: the actions must not touch the real tickets.
         state.opts.renew_cmd = "sleep 1";
         state.opts.kinit_cmd = "sleep 1";
         state.opts.destroy_cmd = "sleep 1";
     }
+    if (opts.menu_dir) |d| {
+        state.menu_dir = d;
+    } else {
+        state.menu_dir = menufile.defaultDir(&state.menu_dir_buf);
+    }
 
     // ---- font and picture (also for --snapshot) ---------------------------------
     state.font = text.openDefault(opts.font) catch |err| blk: {
-        std.log.warn("no font found ({t}): the tile shows no time and there is no menu; try --font FILE", .{err});
+        std.log.warn("no font found ({t}): the tile shows no time; try --font FILE", .{err});
         break :blk null;
     };
     defer if (state.font != null) state.font.?.close();
     loadPicture(&state);
     defer state.pic.deinit(state.alloc);
 
-    if (opts.snapshot != null or opts.snapshot_menu != null) return snapshots(&state);
+    if (opts.print_menu) {
+        readCache(&state);
+        buildMenu(&state);
+        std.debug.print("{s}", .{state.menu_text.slice()});
+        return;
+    }
+    if (opts.snapshot != null) return snapshot(&state);
 
     const gpa = init.gpa;
 
@@ -188,7 +179,7 @@ pub fn main(init: std.process.Init) !void {
     };
     defer display.disconnect();
 
-    installExitSignalHandlers();
+    installSignalHandlers();
 
     const registry = try display.getRegistry();
     registry.setListener(*State, registryListener, &state);
@@ -201,7 +192,6 @@ pub fn main(init: std.process.Init) !void {
     if (state.seat) |seat| seat.setListener(*State, seatListener, &state);
 
     defer state.tile.free();
-    defer closePopup(&state);
     defer state.job.abandon();
 
     // ---- the window -------------------------------------------------------------
@@ -275,7 +265,7 @@ fn loadPicture(state: *State) void {
 }
 
 // ----------------------------------------------------------------------------
-// --snapshot / --snapshot-menu
+// Tickets, tile view, menu file
 // ----------------------------------------------------------------------------
 
 fn readCache(state: *State) void {
@@ -290,35 +280,56 @@ fn readCache(state: *State) void {
     state.sum.renew_left -= @mod(state.sum.renew_left, 60);
 }
 
-fn snapshots(state: *State) !void {
+fn tileView(state: *const State) face.View {
+    return .{
+        .sum = state.sum,
+        .busy = false,
+        .labels = .{ .none = state.strings.tile_none, .expired = state.strings.tile_expired },
+    };
+}
+
+fn buildMenu(state: *State) void {
+    menufile.build(&state.menu_text, &state.snap, krb.unixNow(), .{
+        .name = state.opts.name,
+        .strings = state.strings,
+        .german = state.german,
+        .auto_renew = state.auto_renew,
+        .error_text = state.err[0..state.err_len],
+        .renew_cmd = state.opts.renew_cmd,
+        .kinit_cmd = state.opts.kinit_cmd,
+        .destroy_cmd = state.opts.destroy_cmd,
+        .exe = state.exe,
+    });
+}
+
+/// Rewrite the menu file if what it says changed.
+fn syncMenu(state: *State) void {
+    if (!state.opts.menu_file) return;
+    const dir = state.menu_dir orelse return;
+    var fresh: menufile.Text = .{};
+    std.mem.swap(menufile.Text, &fresh, &state.menu_text); // `fresh` = the old text
+    buildMenu(state);
+    if (state.menu_written and std.mem.eql(u8, fresh.slice(), state.menu_text.slice())) return;
+    if (menufile.write(dir, state.opts.name, state.menu_text.slice())) {
+        state.menu_written = true;
+        if (state.opts.verbose) std.debug.print("wl-krb: wrote {s}/{s}.menu\n", .{ dir, state.opts.name });
+    } else {
+        state.menu_written = false;
+        std.log.warn("cannot write the menu file in {s}", .{dir});
+    }
+}
+
+fn snapshot(state: *State) !void {
     readCache(state);
-    if (state.opts.snapshot) |path| {
-        var px: face.Pixels = undefined;
-        const cv = face.Canvas.init(&px, state.opts.size);
-        state.pic.prepare(state.alloc, cv.m);
-        face.render(cv, if (state.font != null) &state.font.? else null, &state.pic, tileView(state));
-        writePpm(path, cv.s.px, cv.m.side, cv.m.side) catch |err| {
-            std.debug.print("wl-krb: cannot write {s}: {t}\n", .{ path, err });
-            std.process.exit(1);
-        };
-    }
-    if (state.opts.snapshot_menu) |path| {
-        const f = if (state.font != null) &state.font.? else {
-            std.debug.print("wl-krb: no font, cannot draw the menu\n", .{});
-            std.process.exit(1);
-        };
-        f.setSize(state.opts.font_size);
-        var model: menu.Model = undefined;
-        menu.build(&model, &state.snap, krb.unixNow(), menuOpts(state));
-        const mt = menu.measure(&model, f);
-        const px = try state.alloc.alloc(u32, @intCast(mt.w * mt.h));
-        defer state.alloc.free(px);
-        menu.render(draw.Surface.init(px, mt.w, mt.h), &model, &mt, f, menu.step(&model, null, 1));
-        writePpm(path, px, mt.w, mt.h) catch |err| {
-            std.debug.print("wl-krb: cannot write {s}: {t}\n", .{ path, err });
-            std.process.exit(1);
-        };
-    }
+    const path = state.opts.snapshot.?;
+    var px: face.Pixels = undefined;
+    const cv = face.Canvas.init(&px, state.opts.size);
+    state.pic.prepare(state.alloc, cv.m);
+    face.render(cv, if (state.font != null) &state.font.? else null, &state.pic, tileView(state));
+    writePpm(path, cv.s.px, cv.m.side, cv.m.side) catch |err| {
+        std.debug.print("wl-krb: cannot write {s}: {t}\n", .{ path, err });
+        std.process.exit(1);
+    };
 }
 
 /// Binary PPM (P6), no alpha. libc stdio on purpose: free of the std.Io plumbing.
@@ -332,24 +343,6 @@ fn writePpm(path: [:0]const u8, px: []const u32, w: i32, h: i32) !void {
     }
 }
 
-fn tileView(state: *const State) face.View {
-    return .{
-        .sum = state.sum,
-        .busy = state.job.running(),
-        .labels = .{ .none = state.strings.tile_none, .expired = state.strings.tile_expired },
-    };
-}
-
-fn menuOpts(state: *const State) menu.BuildOpts {
-    return .{
-        .strings = state.strings,
-        .german = state.german,
-        .auto_renew = state.auto_renew,
-        .busy = state.job.running(),
-        .error_text = state.err[0..state.err_len],
-    };
-}
-
 // ----------------------------------------------------------------------------
 // The loop: handle what happened, draw if something changed, sleep.
 // ----------------------------------------------------------------------------
@@ -360,7 +353,6 @@ fn runLoop(display: *wl.Display, state: *State) !void {
         pollJob(state);
         tick(state);
         redrawTile(state);
-        redrawPopup(state);
 
         // The documented libwayland pattern for a poll()-based loop: nothing
         // may be left in the default queue when we go to sleep.
@@ -403,7 +395,8 @@ fn msUntilWake(state: *const State) c_int {
     return @intCast(std.math.clamp(wait, 1, @as(i64, state.opts.interval) * 1000));
 }
 
-/// Read the cache when it is time (or asked for); auto-renew if wanted.
+/// Read the cache when it is time (or asked for); auto-renew if wanted;
+/// keep the menu file current.
 fn tick(state: *State) void {
     const t = nowMs();
     if (!state.force and t < state.next_read) return;
@@ -417,18 +410,14 @@ fn tick(state: *State) void {
         krb.unixNow() - state.last_auto > 300)
     {
         state.last_auto = krb.unixNow();
-        startJob(state, .auto_renew, state.opts.renew_cmd);
+        state.err_len = 0;
+        if (state.job.start(state.opts.renew_cmd)) {
+            if (state.opts.verbose) std.debug.print("wl-krb: auto-renew: {s}\n", .{state.opts.renew_cmd});
+        } else {
+            setError(state, "cannot start /bin/sh");
+        }
     }
-}
-
-fn startJob(state: *State, kind: JobKind, cmd: [:0]const u8) void {
-    state.err_len = 0;
-    if (state.job.start(cmd)) {
-        state.job_kind = kind;
-        if (state.opts.verbose) std.debug.print("wl-krb: run {t}: {s}\n", .{ kind, cmd });
-    } else {
-        setError(state, "cannot start /bin/sh");
-    }
+    syncMenu(state);
 }
 
 fn setError(state: *State, msg: []const u8) void {
@@ -439,38 +428,32 @@ fn setError(state: *State, msg: []const u8) void {
 
 fn pollJob(state: *State) void {
     const res = state.job.poll() orelse return;
-    if (state.opts.verbose) std.debug.print("wl-krb: job {t} ended, ok={}\n", .{ state.job_kind, res.ok });
-    if (!res.ok) {
-        if (res.text().len > 0) setError(state, res.text()) else setError(state, "failed");
-    }
+    if (state.opts.verbose) std.debug.print("wl-krb: auto-renew ended, ok={}\n", .{res.ok});
+    if (!res.ok) setError(state, if (res.text().len > 0) res.text() else "failed");
     state.force = true;
 }
 
-/// What event callbacks asked for.
+/// What event callbacks and signals asked for.
 fn handlePending(state: *State) void {
-    if (state.want_close) {
-        state.want_close = false;
-        closePopup(state);
+    if (poke.swap(false, .monotonic)) state.force = true; // SIGUSR1
+    if (toggle.swap(false, .monotonic)) { // SIGUSR2
+        state.auto_renew = !state.auto_renew;
+        state.last_auto = 0;
+        state.force = true;
     }
-    if (state.open_serial) |serial| {
-        state.open_serial = null;
-        if (state.popup != null) closePopup(state) else openPopup(state, serial);
+    if (state.want_renew) {
+        state.want_renew = false;
+        // A click on the tile: renew now if that can work, else just look again.
+        if (state.sum.can_renew and !state.job.running()) {
+            state.err_len = 0;
+            if (!state.job.start(state.opts.renew_cmd)) setError(state, "cannot start /bin/sh");
+        }
+        state.force = true;
     }
-    const act = state.pending;
-    state.pending = .none;
-    switch (act) {
-        .none => {},
-        .renew => startJob(state, .renew, state.opts.renew_cmd),
-        .new_ticket => startJob(state, .new_ticket, state.opts.kinit_cmd),
-        .destroy => startJob(state, .destroy, state.opts.destroy_cmd),
-        .refresh => state.force = true,
-        .toggle_auto => {
-            state.auto_renew = !state.auto_renew;
-            state.last_auto = 0;
-        },
-        .quit => state.running = false,
+    if (state.want_refresh) {
+        state.want_refresh = false;
+        state.force = true;
     }
-    if (act != .none) state.force = true;
 }
 
 // ----------------------------------------------------------------------------
@@ -481,7 +464,7 @@ fn redrawTile(state: *State) void {
     const view = tileView(state);
     if (!state.dirty) {
         if (state.shown) |s| {
-            if (std.meta.eql(s, Shown{ .sum = view.sum, .busy = view.busy })) return;
+            if (std.meta.eql(s, Shown{ .sum = view.sum })) return;
         }
     }
     const shm = state.shm orelse return;
@@ -501,123 +484,41 @@ fn redrawTile(state: *State) void {
     state.surface.damageBuffer(0, 0, state.side, state.side);
     state.surface.commit();
     state.tile.bufs[idx].busy = true;
-    state.shown = .{ .sum = view.sum, .busy = view.busy };
+    state.shown = .{ .sum = view.sum };
     state.dirty = false;
     if (state.opts.verbose) std.debug.print("wl-krb: draw {t} left={d}s\n", .{ view.sum.level, view.sum.left });
 }
 
 // ----------------------------------------------------------------------------
-// The menu popup
-// ----------------------------------------------------------------------------
-
-fn openPopup(state: *State, serial: u32) void {
-    const f = if (state.font != null) &state.font.? else return;
-    const seat = state.seat orelse return;
-    const compositor = state.compositor orelse return;
-    const wm_base = state.wm_base orelse return;
-
-    readCache(state); // what the menu shows must be what is true now
-    state.next_read = nowMs() + @as(i64, state.opts.interval) * 1000;
-
-    var p: Popup = undefined;
-    p = .{ .surface = undefined, .xdg_surface = undefined, .popup = undefined };
-    f.setSize(state.opts.font_size);
-    menu.build(&p.model, &state.snap, krb.unixNow(), menuOpts(state));
-    p.mt = menu.measure(&p.model, f);
-
-    const positioner = wm_base.createPositioner() catch return;
-    defer positioner.destroy();
-    positioner.setSize(p.mt.w, p.mt.h);
-    // The menu's top right corner at the tile's top left; flips to the other
-    // side, or slides, when the screen edge is in the way.
-    positioner.setAnchorRect(0, 0, state.side, state.side);
-    positioner.setAnchor(.top_left);
-    positioner.setGravity(.bottom_left);
-    positioner.setConstraintAdjustment(.{ .slide_y = true, .flip_x = true, .flip_y = true });
-
-    p.surface = compositor.createSurface() catch return;
-    p.xdg_surface = wm_base.getXdgSurface(p.surface) catch {
-        p.surface.destroy();
-        return;
-    };
-    p.popup = p.xdg_surface.getPopup(state.xdg_surface, positioner) catch {
-        p.xdg_surface.destroy();
-        p.surface.destroy();
-        return;
-    };
-    state.popup = p;
-    const sp = &state.popup.?;
-    sp.xdg_surface.setListener(*State, xdgSurfaceListener, state);
-    sp.popup.setListener(*State, popupListener, state);
-    sp.popup.grab(seat, serial);
-    sp.surface.commit(); // the first commit carries no buffer
-    if (state.opts.verbose) std.debug.print("wl-krb: menu open {d}x{d}\n", .{ sp.mt.w, sp.mt.h });
-}
-
-fn closePopup(state: *State) void {
-    var p = state.popup orelse return;
-    state.popup = null;
-    p.pair.free();
-    p.popup.destroy();
-    p.xdg_surface.destroy();
-    p.surface.destroy();
-    if (state.pointer_surface == p.surface) state.pointer_surface = null;
-}
-
-fn redrawPopup(state: *State) void {
-    const p = if (state.popup != null) &state.popup.? else return;
-    if (!p.configured or !p.dirty) return;
-    const f = if (state.font != null) &state.font.? else return;
-    const shm = state.shm orelse return;
-    p.pair.ensure(shm, p.mt.w, p.mt.h) catch |err| {
-        std.log.err("cannot make the menu buffers: {t}", .{err});
-        return;
-    };
-    const idx = p.pair.acquire() orelse return;
-    f.setSize(state.opts.font_size);
-    menu.render(draw.Surface.init(p.pair.pixelsOf(idx), p.mt.w, p.mt.h), &p.model, &p.mt, f, p.hover);
-    p.surface.attach(p.pair.bufs[idx].buffer, 0, 0);
-    p.surface.damageBuffer(0, 0, p.mt.w, p.mt.h);
-    p.surface.commit();
-    p.pair.bufs[idx].busy = true;
-    p.dirty = false;
-}
-
-fn setHover(state: *State, h: ?usize) void {
-    const p = if (state.popup != null) &state.popup.? else return;
-    if (p.hover == h) return;
-    p.hover = h;
-    p.dirty = true;
-}
-
-/// Run the action of row `i` (closes the menu).
-fn activate(state: *State, i: usize) void {
-    const p = if (state.popup != null) &state.popup.? else return;
-    const it = p.model.items[i];
-    if (!it.selectable()) return;
-    state.pending = it.action;
-    state.want_close = true;
-}
-
-// ----------------------------------------------------------------------------
-// SIGINT/SIGTERM: leave the loop cleanly (poll() returns EINTR, the loop
-// re-checks the flag).
+// Signals. SIGINT/SIGTERM: leave the loop cleanly; SIGUSR1/2: from the menu.
+// poll() returns EINTR (no SA_RESTART), the loop re-checks the flags.
 // ----------------------------------------------------------------------------
 
 var should_exit = std.atomic.Value(bool).init(false);
+var poke = std.atomic.Value(bool).init(false);
+var toggle = std.atomic.Value(bool).init(false);
 
 fn onExitSignal(_: std.os.linux.SIG) callconv(.c) void {
     should_exit.store(true, .monotonic);
 }
 
-fn installExitSignalHandlers() void {
-    const act: posix.Sigaction = .{
-        .handler = .{ .handler = onExitSignal },
-        .mask = posix.sigemptyset(),
-        .flags = 0, // no SA_RESTART: poll() must see EINTR
-    };
-    posix.sigaction(.INT, &act, null);
-    posix.sigaction(.TERM, &act, null);
+fn onPoke(_: std.os.linux.SIG) callconv(.c) void {
+    poke.store(true, .monotonic);
+}
+
+fn onToggle(_: std.os.linux.SIG) callconv(.c) void {
+    toggle.store(true, .monotonic);
+}
+
+fn installSignalHandlers() void {
+    inline for (.{ .{ posix.SIG.INT, onExitSignal }, .{ posix.SIG.TERM, onExitSignal }, .{ posix.SIG.USR1, onPoke }, .{ posix.SIG.USR2, onToggle } }) |p| {
+        const act: posix.Sigaction = .{
+            .handler = .{ .handler = p[1] },
+            .mask = posix.sigemptyset(),
+            .flags = 0, // no SA_RESTART: poll() must see EINTR
+        };
+        posix.sigaction(p[0], &act, null);
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -670,21 +571,8 @@ fn xdgSurfaceListener(xdg_surface: *xdg.Surface, event: xdg.Surface.Event, state
     switch (event) {
         .configure => |cfg| {
             xdg_surface.ackConfigure(cfg.serial);
-            if (xdg_surface == state.xdg_surface) {
-                state.configured = true;
-            } else if (state.popup != null and state.popup.?.xdg_surface == xdg_surface) {
-                state.popup.?.configured = true;
-                state.popup.?.dirty = true;
-            }
+            state.configured = true;
         },
-    }
-}
-
-fn popupListener(_: *xdg.Popup, event: xdg.Popup.Event, state: *State) void {
-    switch (event) {
-        .configure => {}, // position and size are ours; the xdg_surface.configure follows
-        .popup_done => state.want_close = true, // clicked outside, focus lost, ...
-        .repositioned => {},
     }
 }
 
@@ -713,89 +601,20 @@ fn seatListener(seat: *wl.Seat, event: wl.Seat.Event, state: *State) void {
                 pointer.setListener(*State, pointerListener, state);
                 if (state.cursor_manager) |mgr| state.cursor_device = mgr.getPointer(pointer) catch null;
             }
-            if (caps.capabilities.keyboard and state.keyboard == null) {
-                const kb = seat.getKeyboard() catch return;
-                state.keyboard = kb;
-                kb.setListener(*State, keyboardListener, state);
-            }
         },
         else => {},
     }
 }
 
+/// Only the left and middle click arrive here: the right click on a DockApp tile
+/// is the compositor's (its menu).
 fn pointerListener(_: *wl.Pointer, event: wl.Pointer.Event, state: *State) void {
     switch (event) {
-        .enter => |e| {
-            state.pointer_surface = e.surface;
-            state.pointer_y = e.surface_y.toInt();
-            if (state.cursor_device) |dev| dev.setShape(e.serial, .default);
-            hoverFromPointer(state);
-        },
-        .leave => {
-            state.pointer_surface = null;
-            setHover(state, null);
-        },
-        .motion => |m| {
-            state.pointer_y = m.surface_y.toInt();
-            hoverFromPointer(state);
-        },
-        .button => |b| buttonEvent(state, b.serial, b.button, b.state == .pressed),
-        else => {},
-    }
-}
-
-fn hoverFromPointer(state: *State) void {
-    const p = if (state.popup != null) &state.popup.? else return;
-    if (state.pointer_surface == p.surface) {
-        setHover(state, menu.itemAt(&p.model, &p.mt, state.pointer_y));
-    }
-}
-
-fn buttonEvent(state: *State, serial: u32, button: u32, pressed: bool) void {
-    const on = state.pointer_surface orelse return;
-
-    // ---- on the menu: press picks a row, release on the same row runs it --------
-    if (state.popup != null and on == state.popup.?.surface) {
-        const p = &state.popup.?;
-        if (button != btn_left and button != btn_right) return;
-        const row = menu.itemAt(&p.model, &p.mt, state.pointer_y);
-        if (pressed) {
-            p.pressed = row;
-        } else {
-            const started = p.pressed;
-            p.pressed = null;
-            if (row != null and started != null and started.? == row.?) activate(state, row.?);
-        }
-        return;
-    }
-
-    // ---- on the tile ------------------------------------------------------------
-    if (on != state.surface or !pressed) return;
-    state.press_serial = serial;
-    switch (button) {
-        btn_left, btn_right => state.open_serial = serial,
-        btn_middle => {
-            // The quick way: renew right now, no menu.
-            state.pending = .renew;
-            if (!state.sum.can_renew) state.pending = .refresh;
-        },
-        else => {},
-    }
-}
-
-fn keyboardListener(_: *wl.Keyboard, event: wl.Keyboard.Event, state: *State) void {
-    switch (event) {
-        .keymap => |k| _ = linux.close(k.fd), // we only use fixed evdev codes
-        .key => |k| {
-            if (k.state != .pressed) return;
-            const p = if (state.popup != null) &state.popup.? else return;
-            switch (k.key) {
-                key_esc => state.want_close = true,
-                key_down => setHover(state, menu.step(&p.model, p.hover, 1)),
-                key_up => setHover(state, menu.step(&p.model, p.hover, -1)),
-                key_enter, key_space, key_kpenter => if (p.hover) |h| activate(state, h),
-                else => {},
-            }
+        .enter => |e| if (state.cursor_device) |dev| dev.setShape(e.serial, .default),
+        .button => |b| if (b.state == .pressed) switch (b.button) {
+            btn_left => state.want_renew = true,
+            btn_middle => state.want_refresh = true,
+            else => {},
         },
         else => {},
     }
