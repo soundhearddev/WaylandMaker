@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Reads /sys/class/power_supply and turns it into a battery.Info.
-//
-// Cheap on purpose: the directory is scanned once (and again only when a
-// power supply appears or vanishes). The attribute files stay open, and every
-// read is one pread() per attribute -- no open/close, no directory walk.
-//
-// Which battery: --battery NAME if given, else the first one by name
-// (BAT0 before BAT1) that is not a peripheral (scope "Device", e.g. a
-// wireless mouse). AC: any non-battery supply (Mains, USB, ...) that is online.
 
 const std = @import("std");
 const battery = @import("battery.zig");

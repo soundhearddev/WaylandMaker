@@ -1,20 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// wl-krb: a Kerberos 5 ticket DockApp for wmaker-wl, built on the wl-battery /
-// wl-clock DockApp recipe:
-//   1. app_id "dockapp:<n>", <n> being the program's own name.
-//   2. No size hint: the compositor proposes one whole Dock tile (`dock_size`,
-//      64 px by default); the face is drawn at exactly that size.
-// wmaker-wl does the rest (Dock tile, no frame, every workspace).
-//
-// The tile shows how long the ticket-granting ticket still lives. The menu is
-// wmaker-wl's: a right click on the tile opens the compositor's tile menu, which
-// shows the rows of `dockapp-menus/<n>.menu` above its own entries. wl-krb
-// writes that file (menufile.zig) and keeps it current; the menu's commands run
-// the user's own kinit / kdestroy and then poke wl-krb with SIGUSR1 / SIGUSR2.
-// Optionally the ticket is renewed automatically before it runs out.
-//
-// Put `wl-krb &` in ~/.config/wmaker-wl/autostart.
 
 const std = @import("std");
 const posix = std.posix;

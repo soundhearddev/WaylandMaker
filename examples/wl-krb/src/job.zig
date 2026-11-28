@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Run kinit / kdestroy (or any shell command) in the background and find out
-// how it ended. One job at a time. The child's stderr goes into a memfd, so
-// "kinit: Ticket expired while renewing credentials" can be shown in the menu.
 
 const std = @import("std");
 const linux = std.os.linux;

@@ -1,10 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Command line of wl-krb. Pure, so it can be tested without a compositor.
-//
-// The window's app_id is "dockapp:<n>"; the default <n> is the program's own
-// name, `wl-krb`, so "Keep Icon" in wmaker-wl (which saves the command `<n>`)
-// starts it again.
 
 const std = @import("std");
 const krb = @import("krb.zig");

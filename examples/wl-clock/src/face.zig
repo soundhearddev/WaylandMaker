@@ -1,25 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// The clock's face: one square ARGB tile, drawn by hand into a pixel array
-// at whatever side the Dock tile has (16..256 px, wmaker-wl's `dock_size`).
-// No Wayland and no libc in here, so all of it is unit-testable.
-//
-// The face is NOT drawn at 64x64 and stretched. It is designed on a 64x64
-// grid ("design units", Window Maker's tile) and every position, every line
-// width, every digit and every font scale is mapped to whole device pixels
-// of the real tile by scale.Metrics: edges snap to pixels (so neighbouring
-// shapes never leave a gap and nothing sits on a half pixel), strokes are at
-// least one pixel, the pixel font is magnified by a whole number that is
-// reduced until the text fits, and the antialiased segments are computed at
-// the real resolution. At 64 px this is exactly the old picture.
-//
-// The look is the one of wmaker-wl's own Dock tiles (src/dock.zig): a light
-// bevelled tile with a diagonal gradient. Window Maker dockapps draw their
-// whole tile themselves, frame included, so that is what this does -- then,
-// docked, the clock simply replaces the tile that was drawn under it and
-// nobody can tell the two apart. In the middle sits a recessed LCD with the
-// weekday and day, HH:MM in seven segments, the month (or --label), AM/PM in
-// 12-hour mode, and a bar that fills up second by second.
 
 const std = @import("std");
 const scale = @import("scale.zig");

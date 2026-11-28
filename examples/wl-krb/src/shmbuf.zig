@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Two wl_shm buffers of one size in one memfd (the tile and the menu popup
-// each have a pair): draw into a free one, attach it, wait for `release`.
 
 const std = @import("std");
 const posix = std.posix;

@@ -1,13 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Command line of wl-clock. Pure, so it can be tested without a compositor.
-//
-// The one option that matters for the dock is --name: the window's app_id is
-// "dockapp:<name>". The default is the program's own name, `wl-clock`, so
-// "Keep Icon" in wmaker-wl (which saves the command `<name>`) starts it
-// again. Two clocks at once need two names (`--name tokyo`); a Dock entry
-// for the second one then has to be written into WMState by hand, because
-// its command is not `<name>`.
 
 const std = @import("std");
 const scale = @import("scale.zig");

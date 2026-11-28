@@ -1,11 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Command line of wl-battery. Pure, so it can be tested without a compositor.
-//
-// The one option that matters for the dock is --name: the window's app_id is
-// "dockapp:<name>". The default is the program's own name, `wl-battery`, so
-// "Keep Icon" in wmaker-wl (which saves the command `<name>`) starts it
-// again.
 
 const std = @import("std");
 const scale = @import("scale.zig");

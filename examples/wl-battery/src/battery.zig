@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Pure battery maths: raw sysfs numbers in, display values out.
-// No libc, no Wayland, no file access -> fully unit-testable.
 
 const std = @import("std");
 

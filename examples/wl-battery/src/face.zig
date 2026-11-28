@@ -1,20 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// The battery face: one square ARGB tile, drawn by hand into a pixel array
-// at whatever side the Dock tile has (16..256 px, wmaker-wl's `dock_size`).
-// No Wayland and no libc in here, so all of it is unit-testable.
-//
-// Like wl-clock's face it is NOT drawn at 64x64 and stretched: it is designed
-// on a 64x64 grid ("design units") and scale.Metrics maps every position,
-// line width, digit, icon cell and pixel-font magnification to whole pixels
-// of the real tile (see wl-clock/src/face.zig and scale.zig). At 64 px this
-// is exactly the old picture.
-//
-// Same look as wl-clock / wmaker-wl's Dock tiles: bevelled tile, recessed LCD.
-//
-//
-// Status is a symbol, not a word: bolt = charging, arrow down = discharging,
-// check = full, pause = not charging, ? = unknown, cross = no battery.
 
 const std = @import("std");
 const battery = @import("battery.zig");

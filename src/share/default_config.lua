@@ -1,12 +1,4 @@
 -- wmaker-wl default configuration.
---
--- This is a Lua script. Copy it to ~/.config/wmaker-wl/config.lua and edit.
--- Anything you do not set keeps the value below. Options are plain variables
--- (`gap = 8`); `bind("Super+x", "close")` replaces a default bind on the same
--- key combination, `unbind("Super+q")` removes one. Colours are "#rrggbb"
--- strings or numbers (0xd8a657). A program is a string ("foot -e htop") or a
--- list ({ "foot", "-e", "htop" }). It is a real script, so loops and
--- `local` helpers work too; see the end of this file for an example.
 
 -- ---- layout -----------------------------------------------------------------
 gap = 8                          -- between windows

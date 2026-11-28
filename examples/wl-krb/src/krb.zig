@@ -1,12 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Kerberos 5 ticket cache: read it (libkrb5), boil it down to what the tile
-// shows (`Summary`, pure and unit-tested) and make fake caches for --demo.
-//
-// Only reading happens here. Renewing, getting and destroying tickets is
-// done by the user's own kinit / kdestroy (see job.zig), so every setting in
-// krb5.conf, every ccache type (FILE, KEYRING, KCM, DIR) and every
-// pre-authentication method works exactly as on the command line.
 
 const std = @import("std");
 

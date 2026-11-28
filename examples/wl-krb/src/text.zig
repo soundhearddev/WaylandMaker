@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Text for the tile and the menu: FreeType, grayscale antialiasing, a
-// Helvetica-like TrueType font (Liberation Sans, DejaVu Sans or FreeSans,
-// whichever is installed; or --font FILE). UTF-8 in, so umlauts and the
-// ellipsis come out right.
 
 const std = @import("std");
 const dr = @import("draw.zig");

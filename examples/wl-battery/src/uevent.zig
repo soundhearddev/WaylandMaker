@@ -1,10 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Kernel uevents for the power_supply subsystem (netlink, no root needed).
-// The kernel sends one when the battery or the AC adapter changes, so a
-// plug/unplug shows up at once and nothing has to poll for it.
-// If the socket cannot be opened, open() returns -1 and the timer in main.zig
-// is all there is.
 
 const std = @import("std");
 

@@ -1,30 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// The scale system of wmaker-wl and of its DockApps.
-//
-// Window Maker never resamples a finished picture: a Dock tile is `IconSize`
-// pixels (64 by default) and whatever sits in it is drawn at that size, or
-// (a DockApp that is smaller than the tile) simply centred. wmaker-wl has a
-// `dock_size` (16..256 px), so the same has to hold for every size in that
-// range. This file is the one place that knows how:
-//
-//   * `Metrics` is the *design grid*. Everything is designed on a 64x64 tile
-//     ("design units"); a Metrics for a `side` x `side` tile turns design
-//     units into whole device pixels. Positions are snapped as EDGES
-//     (`edge`), sizes as the distance of two snapped edges (`len`/`box`), so
-//     neighbouring shapes never get a gap or an overlap and nothing ends up
-//     on a half pixel (= blurry). Strokes never get thinner than 1 px
-//     (`stroke`), pixel-font scales are whole numbers (`whole`), and font
-//     point sizes are scaled (`fontDesc`).
-//   * `proposedSide` is what a client draws at: the side the compositor
-//     proposed in xdg_toplevel.configure.
-//   * `resize` / `centre` are the fallbacks for a picture that cannot be
-//     redrawn (a bitmap): resampled (bilinear up, box average down), or the
-//     way Window Maker does it, at its native size in the middle of the tile.
-//
-// Pure (no Wayland, no cairo, no libc), so it is unit-tested without a
-// compositor. The DockApps in examples/ carry a copy of this file; keep them
-// identical (`diff src/scale.zig examples/*/src/scale.zig`).
 
 const std = @import("std");
 

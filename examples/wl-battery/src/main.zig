@@ -1,20 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// wl-battery: a battery DockApp for wmaker-wl, based on wl-clock.
-//
-// Same DockApp recipe as wl-clock:
-//   1. app_id "dockapp:<name>", <name> being the program's own name.
-//   2. No size hint: it is proposed one whole Dock tile (wmaker-wl's `dock_size`,
-//      64 px by default); the face is drawn at exactly that size (face.zig on
-//      scale.zig's design grid), not stretched.
-// wmaker-wl does the rest (Dock tile, no frame, every workspace).
-//
-// Draws into two wl_shm buffers, sleeps in poll(2) until the next battery
-// read (every --interval seconds, default 5) or until the compositor has
-// something to say, and only redraws when what is shown would change.
-// A click reads the battery again right away.
-//
-// Put `wl-battery &` in ~/.config/wmaker-wl/autostart.
 
 const std = @import("std");
 const posix = std.posix;

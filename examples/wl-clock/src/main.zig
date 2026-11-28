@@ -1,41 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// wl-clock: a DockApp for wmaker-wl, and a template for writing your own.
-//
-// What makes a program a DockApp is one tag and one size (see
-// ../../docs/DOCKAPPS.md and wmaker-wl's dockhost.zig):
-//
-//   1. The xdg_toplevel's app_id is "dockapp:<name>", <name> being the
-//      program's own name (wl-clock): "Keep Icon" saves `<name>` as command.
-//   2. No size hint: it is proposed one whole Dock tile (wmaker-wl's
-//      `dock_size`, 64 px by default) and draws its face at exactly that size
-//      (face.zig on scale.zig's design grid: nothing is stretched). A fixed
-//      min == max == 64 would be centred in a bigger tile, at 64 px, which
-//      is what Window Maker does with a dockapp of its own size.
-//
-// From the tag on wmaker-wl treats the window as an icon, not a window, and
-// decides everything about it itself: it is out of the window list, the
-// layout and the focus, sits in the Dock tile of its name (a temporary one,
-// or the WMState entry), centred, above the Dock, on every workspace, with
-// no frame, and neither the close key nor a move/resize/fullscreen request
-// reaches it. So this program does NOT draw a title bar or ask for one
-// (no xdg-decoration), never asks to be moved or resized, does not need the
-// keyboard, and has exactly one way to end: the compositor's close (the
-// tile menu's "Kill"), or a signal.
-//
-// Like every Window Maker dockapp this one draws its whole tile itself,
-// frame included (face.zig), in the look of wmaker-wl's own Dock tiles, so a
-// docked clock and the launcher tiles next to it are indistinguishable.
-//
-// Everything else is a plain xdg_shell client: no wmaker-wl code, no layer
-// shell, no toolkit. It draws into wl_shm buffers (two, in one pool, reused
-// for the life of the process), sleeps in poll(2) until the next second (or
-// minute, with --no-seconds) or until the compositor has something to say,
-// and only redraws when what is on screen would change.
-//
-// A click toggles 12/24 hours. Starting it is not its business: put
-// `wl-clock &` in ~/.config/wmaker-wl/autostart (or `AutoLaunch = Yes` on its
-// WMState entry). Without an entry the tile lives as long as the clock does.
 
 const std = @import("std");
 const posix = std.posix;

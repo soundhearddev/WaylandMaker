@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// The tile picture: a PNG (any size, with or without transparency) read with
-// libpng's simplified API, scaled to the room the tile gives it. The user's
-// own icon wins; without one the face draws a plain placeholder.
 
 const std = @import("std");
 

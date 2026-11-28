@@ -1,27 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// The tile's menu is wmaker-wl's, not ours: the compositor owns the right
-// click on a DockApp tile and shows the rows of the menu file
-//   ~/.config/wmaker-wl/dockapp-menus/<name>.menu
-// above its own entries (docs/DOCKAPPS.md). The file is read each time the
-// menu opens, so wl-krb keeps it up to date: it rewrites it whenever the
-// tickets (or what it says about them) change.
-//
-// This file makes the text and writes it; no Wayland, no menu drawing.
-//
-//   "wl-krb" MENU
-//       "alice@EXAMPLE.ORG"             SHEXEC ... klist ...   (details)
-//       "Valid until 14:13  (7:42 left)" EXEC true
-//       "Service tickets (5)" MENU
-//           "host/files.example.org  14:13" EXEC true
-//       "Service tickets (5)" END
-//       "-" SEPARATOR
-//       "Renew ticket" SHEXEC kinit -R || notify-send ...; pkill -USR1 -x wl-krb
-//       ...
-//   "wl-krb" END
-//
-// After a command the menu pokes the running wl-krb (SIGUSR1: read the cache
-// now; SIGUSR2: switch automatic renewal) so the tile follows at once.
 
 const std = @import("std");
 const krb = @import("krb.zig");
