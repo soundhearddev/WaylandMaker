@@ -25,6 +25,7 @@ const types = model.types;
 const config = model.config;
 const backend = @import("backend.zig");
 const manage = @import("manage.zig");
+const dockhost = @import("dockhost.zig");
 
 const Server = @import("server.zig").Server;
 const LayerSurface = @import("layer.zig").LayerSurface;
@@ -254,6 +255,15 @@ pub const View = struct {
             // anyway, so that its first buffer is already the right one
             // (`manage.initialSize`). 0x0 where that is not known: it picks.
             const cur = toplevel.current;
+            const app_id: ?[]const u8 = if (toplevel.app_id) |s| std.mem.span(s) else null;
+            // A DockApp gets the size of its tile, not a column.
+            if (dockhost.initialSize(view.server.wm, app_id, cur.min_width, cur.min_height, cur.max_width, cur.max_height)) |ds| {
+                _ = toplevel.setTiled(.{});
+                _ = toplevel.setSize(ds.w, ds.h);
+                view.first_size = .{ .w = ds.w, .h = ds.h };
+                view.first_tiled = false;
+                return;
+            }
             const guess = manage.initialSize(
                 view.server.wm,
                 if (toplevel.app_id) |s| std.mem.span(s) else null,

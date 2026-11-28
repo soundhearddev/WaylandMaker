@@ -16,6 +16,7 @@ const wl = wayland.server.wl;
 const wlr = @import("wlroots");
 
 const model = @import("model.zig");
+const dockhost = @import("dockhost.zig");
 const types = model.types;
 const backend = @import("backend.zig");
 const manage = @import("manage.zig");
@@ -113,6 +114,8 @@ pub const Server = struct {
     /// Safety net of the start-up (`beginStartup`): if the environment import
     /// never reports back, the session starts anyway.
     startup_timer: ?*wl.EventSource = null,
+    /// Wakes the loop when a DockApp's wait for its tile size runs out.
+    dock_hold_timer: ?*wl.EventSource = null,
     startup_done: bool = false,
     quitting: bool = false,
 
@@ -261,6 +264,8 @@ pub const Server = struct {
         server.manage_idle = null;
         if (server.settle_timer) |t| t.remove();
         server.settle_timer = null;
+        if (server.dock_hold_timer) |t| t.remove();
+        server.dock_hold_timer = null;
         if (server.startup_timer) |t| t.remove();
         server.startup_timer = null;
         server.wl_server.destroyClients();
@@ -453,6 +458,7 @@ pub const Server = struct {
         // one pass per displayed frame and nothing when it ends.
         if (server.wm.anim_active) server.requestFrames();
         server.armSettleTimer();
+        server.armDockHoldTimer();
     }
 
     /// What of config.lua lives in the devices and not in the model: the keymap,
@@ -484,6 +490,26 @@ pub const Server = struct {
         };
         // A delay of 0 would disarm the timer.
         timer.timerUpdate(@max(ms, 1)) catch |err| log.warn("monitor timer: {t}", .{err});
+    }
+
+    /// A DockApp that has not drawn at its tile size yet is invisible for a
+    /// short time at most: a pass must run when that time is up.
+    fn armDockHoldTimer(server: *Server) void {
+        const ms = dockhost.holdWaitMs(server.wm, server.nowMs()) orelse return;
+        const timer = server.dock_hold_timer orelse blk: {
+            const t = server.loop.addTimer(*Server, onDockHoldTimer, server) catch {
+                log.err("out of memory: cannot arm the DockApp timer", .{});
+                return;
+            };
+            server.dock_hold_timer = t;
+            break :blk t;
+        };
+        timer.timerUpdate(@max(@as(i32, @intCast(ms)), 1)) catch |err| log.warn("DockApp timer: {t}", .{err});
+    }
+
+    fn onDockHoldTimer(server: *Server) c_int {
+        server.scheduleManage();
+        return 0;
     }
 
     fn onSettleTimer(server: *Server) c_int {

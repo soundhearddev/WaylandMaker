@@ -108,10 +108,43 @@ pub const Size = struct { w: i32, h: i32 };
 /// No hint means a whole tile. (A minimum above a tile cannot be honoured
 /// inside the tile; the window then overflows it rather than being cut.)
 pub fn hostedSize(min_w: i32, min_h: i32, max_w: i32, max_h: i32) Size {
-    const tile = dock_model.tile;
+    return hostedSizeIn(dock_model.tile, min_w, min_h, max_w, max_h);
+}
+
+/// `hostedSize` for a tile of `tile` px.
+fn hostedSizeIn(tile: i32, min_w: i32, min_h: i32, max_w: i32, max_h: i32) Size {
     const w = if (max_w > 0) @min(max_w, tile) else tile;
     const h = if (max_h > 0) @min(max_h, tile) else tile;
     return .{ .w = @max(w, min_w), .h = @max(h, min_h) };
+}
+
+/// The size of the very first configure of a DockApp (its initial commit),
+/// before there is a `Window` or a pass: null for an ordinary window.
+///
+/// Without it the first configure was 0x0 (or a column), so a DockApp drew its
+/// first picture at its own size, was mapped, got its tile size from the first
+/// pass and drew everything again: the Dock showed the wrong size for a moment.
+/// With the size known at once the first picture is the right one.
+pub fn initialSize(wm: *const WindowManager, app_id: ?[]const u8, min_w: i32, min_h: i32, max_w: i32, max_h: i32) ?Size {
+    if (!isDockApp(app_id)) return null;
+    return hostedSizeIn(wm.cfg.dock_size, min_w, min_h, max_w, max_h);
+}
+
+/// How long a DockApp that has not drawn at its tile size yet is kept
+/// invisible. A program that never takes the size must still appear.
+pub const hold_ms: u64 = 400;
+
+/// How long the event loop may sleep before a DockApp's hold runs out;
+/// null when none is waiting.
+pub fn holdWaitMs(wm: *WindowManager, now_ms: u64) ?u32 {
+    var best: ?u32 = null;
+    var it = wm.dock_windows.first();
+    while (it) |w| : (it = types.nextDockWindow(w, wm)) {
+        if (w.closed or w.dock_shown or w.dock_hold_until == 0) continue;
+        const left: u32 = if (w.dock_hold_until > now_ms) @intCast(w.dock_hold_until - now_ms) else 1;
+        best = if (best) |b| @min(b, left) else left;
+    }
+    return best;
 }
 
 /// Global rectangle of a `w` x `h` window centred in the tile whose top-left
@@ -345,6 +378,8 @@ pub const Host = struct {
     raised: bool = false,
     /// The tiles changed in this pass: the Dock has to be drawn again.
     changed: bool = false,
+    /// The time of this pass (ms, a clock that only goes forward).
+    now_ms: u64 = 0,
 };
 
 /// (Re)build the Dock model when a config load asked for it. The model is a
@@ -388,7 +423,7 @@ pub fn deinit(wm: *WindowManager) void {
 /// (so tiled windows are laid out next to it). `now_ms` is the pass's clock.
 pub fn update(wm: *WindowManager, now_ms: u64) Host {
     const cfg = &wm.cfg;
-    var host: Host = .{};
+    var host: Host = .{ .now_ms = now_ms };
 
     const model = ensureModel(wm);
     const out = types.primaryOutput(wm);
@@ -550,6 +585,24 @@ fn applyOne(wm: *const WindowManager, win: *Window, host: Host, sink: manage.Sin
     }
     if (c.size != null or c.tiled != null) sink.configure(win, c);
 
+    // Not shown before it has drawn at the size we asked for: a program that
+    // drew its first picture at another size would show it for a moment, then
+    // jump. It is kept invisible until the right size is there, but at most
+    // `hold_ms` (a program that cannot take the size still has to appear).
+    // An unknown size (0) is not waited for.
+    if (!win.dock_shown) {
+        const wrong = win.actual_w > 0 and (win.actual_w != size.w or win.actual_h != size.h);
+        if (wrong and win.dock_hold_until == 0) win.dock_hold_until = host.now_ms + hold_ms;
+        if (wrong and host.now_ms < win.dock_hold_until) {
+            if (win.visible != false) {
+                win.visible = false;
+                sink.place(win, .{ .visible = false });
+            }
+            return;
+        }
+        win.dock_shown = true;
+    }
+
     // Centred by the size it really has, in case it did not take ours.
     const w_now = if (win.actual_w > 0) win.actual_w else size.w;
     const h_now = if (win.actual_h > 0) win.actual_h else size.h;
@@ -591,6 +644,13 @@ test "hostedSize: what it asked for, at most a tile, a whole tile without a hint
     try std.testing.expectEqual(Size{ .w = 32, .h = 64 }, hostedSize(0, 0, 32, 0));
     // A minimum above a tile is kept: the window overflows rather than breaks.
     try std.testing.expectEqual(Size{ .w = 100, .h = 64 }, hostedSize(100, 0, 100, 0));
+}
+
+test "hostedSizeIn follows the tile; the first configure of a DockApp is its tile" {
+    try std.testing.expectEqual(Size{ .w = 48, .h = 48 }, hostedSizeIn(48, 0, 0, 0, 0));
+    try std.testing.expectEqual(Size{ .w = 32, .h = 48 }, hostedSizeIn(48, 0, 0, 32, 0));
+    try std.testing.expectEqual(Size{ .w = 96, .h = 96 }, hostedSizeIn(96, 0, 0, 300, 300));
+    try std.testing.expect(isDockApp("dockapp:clock") and !isDockApp("foot"));
 }
 
 test "tileRect centres the window in the tile of the output" {

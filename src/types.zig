@@ -157,6 +157,11 @@ pub const Window = struct {
     /// of its tile is over (Window Maker shows the window when the outline
     /// has arrived): the clock time (ms) until then.
     mini_hold_until: f64 = 0,
+    /// A DockApp is not shown before it has drawn at the size of its tile
+    /// (dockhost.zig): until when it may be kept waiting (ms, 0 = not started),
+    /// and whether it was shown already.
+    dock_hold_until: u64 = 0,
+    dock_shown: bool = false,
 
     /// Content rect (borders excluded) currently *wanted* on screen in
     /// global coordinates. Computed by layout every pass.

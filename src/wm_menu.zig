@@ -29,6 +29,12 @@
 // `SEPARATOR` (not in Window Maker) draws a line between two groups of
 // entries:   ("-", SEPARATOR)   or   "-" SEPARATOR
 //
+// Two more, for menus a program writes about itself (a DockApp's, see
+// docs/DOCKAPPS.md), in the text form:
+//   "Valid until 14:13" LABEL           a row that only says something
+//   "Auto renew" CHECKED SHEXEC cmd     a row with a tick
+// `SHORTCUT "text"` puts a second text at the right of a row.
+//
 // This module only builds the tree. Showing it and running items is done by
 // the UI layer; `Action.isImplemented` says which entries can do something.
 
@@ -93,12 +99,17 @@ pub const Action = union(enum) {
     /// `("-", SEPARATOR)` / `"-" SEPARATOR`: a line between two groups of
     /// entries. Never enabled; the label is ignored.
     separator,
+    /// `"text" LABEL`: a row that only says something (a DockApp's status
+    /// line); `SHORTCUT "x"` puts a second text at its right. Never enabled.
+    label,
 };
 
 pub const Item = struct {
     label: []const u8,
     shortcut: ?[]const u8 = null,
     action: Action,
+    /// `"x" CHECKED EXEC ...` (text form): shown with a tick.
+    checked: bool = false,
 
     pub fn enabled(i: Item) bool {
         return switch (i.action) {
@@ -106,7 +117,7 @@ pub const Item = struct {
             // yields nothing the row is shown disabled there.
             .exec, .shexec, .submenu, .open_menu => true,
             .builtin => |b| b.isImplemented(),
-            .unknown, .separator => false,
+            .unknown, .separator, .label => false,
         };
     }
 };
@@ -193,6 +204,7 @@ const CommandKind = union(enum) {
     shexec,
     open_menu,
     separator,
+    label,
     builtin: Builtin,
 };
 
@@ -205,6 +217,7 @@ fn commandKind(name: []const u8) ?CommandKind {
         .{ "ShellExecute", .shexec },
         .{ "OPEN_MENU", .open_menu },
         .{ "SEPARATOR", .separator },
+        .{ "LABEL", .label },
         .{ "EXIT", .{ .builtin = .exit } },
         .{ "Quit", .{ .builtin = .exit } },
         .{ "Exit", .{ .builtin = .exit } },
@@ -282,6 +295,7 @@ const Builder = struct {
             },
             .open_menu => return .{ .open_menu = arg orelse "" },
             .separator => return .separator,
+            .label => return .label,
             .builtin => |x| return .{ .builtin = x },
         }
     }
@@ -454,13 +468,25 @@ const Builder = struct {
                 continue;
             }
 
+            // Modifiers before the command, in any order: `SHORTCUT "key"`
+            // and `CHECKED`.
             var shortcut: ?[]const u8 = null;
-            if (std.mem.eql(u8, word, "SHORTCUT")) {
-                shortcut = nextWord(&line);
+            var checked = false;
+            var no_command = false;
+            while (true) {
+                if (std.mem.eql(u8, word, "SHORTCUT")) {
+                    shortcut = nextWord(&line);
+                } else if (std.mem.eql(u8, word, "CHECKED")) {
+                    checked = true;
+                } else break;
                 word = nextWord(&line) orelse {
-                    try b.warn("line {d}: `{s}` has no command, skipped", .{ line_no, title });
-                    continue;
+                    no_command = true;
+                    break;
                 };
+            }
+            if (no_command) {
+                try b.warn("line {d}: `{s}` has no command, skipped", .{ line_no, title });
+                continue;
             }
             const params = unquoteWhole(std.mem.trim(u8, line, " \t"));
 
@@ -493,6 +519,7 @@ const Builder = struct {
                         try stack.items[stack.items.len - 1].items.append(b.a, .{
                             .label = title,
                             .shortcut = shortcut,
+                            .checked = checked,
                             .action = .{ .unknown = word },
                         });
                     }
@@ -507,6 +534,7 @@ const Builder = struct {
                     try stack.items[stack.items.len - 1].items.append(b.a, .{
                         .label = title,
                         .shortcut = shortcut,
+                        .checked = checked,
                         .action = act,
                     });
                 }
@@ -867,4 +895,25 @@ test "text form: a second top-level menu is reported" {
     );
     try std.testing.expectEqualStrings("Two", r.menu.title);
     try std.testing.expectEqual(@as(usize, 1), r.warnings.len);
+}
+
+test "text form: LABEL, CHECKED and SHORTCUT in any order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const r = try parse(arena.allocator(),
+        \\"M" MENU
+        \\  "Valid" SHORTCUT "14:13" LABEL
+        \\  "Auto" CHECKED SHEXEC kill -USR2 1
+        \\  "Both" SHORTCUT "x" CHECKED EXEC foo
+        \\  "Both2" CHECKED SHORTCUT "y" EXEC bar
+        \\  "Dangling" CHECKED
+        \\"M" END
+    );
+    const it = r.menu.items;
+    try std.testing.expectEqual(@as(usize, 4), it.len);
+    try std.testing.expect(it[0].action == .label and !it[0].enabled());
+    try std.testing.expectEqualStrings("14:13", it[0].shortcut.?);
+    try std.testing.expect(it[1].checked and it[1].enabled());
+    try std.testing.expect(it[2].checked and std.mem.eql(u8, it[2].shortcut.?, "x"));
+    try std.testing.expect(it[3].checked and std.mem.eql(u8, it[3].shortcut.?, "y"));
 }

@@ -142,6 +142,8 @@ pub const SpecItem = struct {
     /// DockApp brings along is made of such rows.
     run: []const u8 = "",
     shell: bool = false,
+    /// A second text at the right of the row.
+    shortcut: []const u8 = "",
 };
 
 pub const Level = struct {
@@ -316,8 +318,8 @@ pub const Menu = struct {
                     const child = try m.buildLevel(wm, sub, depth);
                     try rows.append(m.a(), .{ .label = label, .kind = .{ .submenu = child } });
                 },
-                .exec => |c| try rows.append(m.a(), .{ .label = label, .shortcut = shortcut, .kind = .{ .exec = try m.a().dupe(u8, c) } }),
-                .shexec => |c| try rows.append(m.a(), .{ .label = label, .shortcut = shortcut, .kind = .{ .shexec = try m.a().dupe(u8, c) } }),
+                .exec => |c| try rows.append(m.a(), .{ .label = label, .shortcut = shortcut, .checked = it.checked, .kind = .{ .exec = try m.a().dupe(u8, c) } }),
+                .shexec => |c| try rows.append(m.a(), .{ .label = label, .shortcut = shortcut, .checked = it.checked, .kind = .{ .shexec = try m.a().dupe(u8, c) } }),
                 .builtin => |b| switch (b) {
                     .workspace_menu => {
                         const child = try m.buildWorkspaceLevel(wm);
@@ -346,6 +348,7 @@ pub const Menu = struct {
                     }
                 },
                 .separator => try rows.append(m.a(), .{ .label = "", .enabled = false, .kind = .separator }),
+                .label => try rows.append(m.a(), .{ .label = label, .shortcut = shortcut, .enabled = false, .kind = .none }),
                 .unknown => try rows.append(m.a(), .{ .label = label, .enabled = false, .kind = .none }),
             }
         }
@@ -366,6 +369,7 @@ pub const Menu = struct {
                 continue;
             }
             const label = try m.zdup(it.label);
+            const shortcut: ?[:0]const u8 = if (it.shortcut.len > 0) try m.zdup(it.shortcut) else null;
             if (it.sub.len > 0) {
                 const child = try m.buildSpecLevel(it.label, it.sub);
                 try rows.append(m.a(), .{ .label = label, .enabled = it.enabled, .kind = .{ .submenu = child } });
@@ -373,12 +377,13 @@ pub const Menu = struct {
                 const cmd = try m.a().dupe(u8, it.run);
                 try rows.append(m.a(), .{
                     .label = label,
+                    .shortcut = shortcut,
                     .enabled = it.enabled,
                     .checked = it.checked,
                     .kind = if (it.shell) .{ .shexec = cmd } else .{ .exec = cmd },
                 });
             } else {
-                try rows.append(m.a(), .{ .label = label, .enabled = it.enabled, .checked = it.checked, .kind = .{ .custom = it.id } });
+                try rows.append(m.a(), .{ .label = label, .shortcut = shortcut, .enabled = it.enabled, .checked = it.checked, .kind = .{ .custom = it.id } });
             }
         }
         m.levels.items[me] = .{ .title = try m.zdup(title), .rows = try rows.toOwnedSlice(m.a()) };

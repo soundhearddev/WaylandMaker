@@ -42,6 +42,11 @@ What the compositor then decides, all in `dockhost.apply`:
 | *Kill* in the tile menu (right click) | ends the program (the only way to do it from the compositor) |
 | Click on the tile | does not start a second instance while the DockApp runs |
 
+**No flash at start.** The very first configure of a DockApp already carries the size of its tile (`dockhost.initialSize`,
+from `dock_size` and the client's size hints), so its first picture is drawn at the right size. If it still draws at
+another size, it stays invisible until it has the tile size, for at most 400 ms (`dockhost.hold_ms`): a program that
+cannot take the size appears after that anyway.
+
 **Layering.** A DockApp window is not in the layer of the floating windows. It lives in its own scene
 tree (`Server.dockapp_below` / `dockapp_above`) directly over the Dock tiles of the same level, so a raised
 Dock (`dock_on_top`, auto raise) never covers the program in its tile. The compositor follows the real level
@@ -144,7 +149,11 @@ As in the original:
   `SEPARATOR`; the built-in commands and `OPEN_MENU` are left out). The file is
   `~/.config/wmaker-wl/dockapp-menus/<name>.menu` (`<name>` is the tile's name, `/` turned into `_`), or the
   file named by `WMakerWLMenu = "..."` in the tile's entry of WMState (an absolute path, or a name inside
-  `dockapp-menus/`). It is read when the menu opens, so changes show at once. `examples/wl-clock/wl-clock.menu`
+  `dockapp-menus/`). It is read when the menu opens, so changes show at once. A program can write its own file
+  and write it again whenever its state changes (wl-krb does): two more words make that useful,
+  `"text" LABEL` (a row that only says something; `SHORTCUT "x"` puts a second text at its right) and
+  `CHECKED` before the command (`"Auto" CHECKED SHEXEC cmd`, a row with a tick). A program is told what was
+  chosen by what the row runs, e.g. `kill -USR1 <pid>`. `examples/wl-clock/wl-clock.menu`
   is one.
 - The Dock menu has *Position* and *Add a drawer*. A tile's menu has *Show*, *Launch*, *Move Icon To* (Clip),
   *Keep Icon*, *Start at login*, *Lock*, *Close*/*Kill* and *Remove icon*.

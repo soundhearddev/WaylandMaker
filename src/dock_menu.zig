@@ -341,10 +341,12 @@ pub fn itemsFromMenu(a: Allocator, menu: *const wm_menu.Menu) Allocator.Error![]
 fn itemsAt(a: Allocator, menu: *const wm_menu.Menu, depth: u32) Allocator.Error![]const SpecItem {
     var list: std.ArrayList(SpecItem) = .empty;
     for (menu.items) |it| {
+        const right: []const u8 = it.shortcut orelse "";
         switch (it.action) {
-            .exec => |c| try list.append(a, .{ .label = it.label, .run = c }),
-            .shexec => |c| try list.append(a, .{ .label = it.label, .run = c, .shell = true }),
+            .exec => |c| try list.append(a, .{ .label = it.label, .run = c, .checked = it.checked, .shortcut = right }),
+            .shexec => |c| try list.append(a, .{ .label = it.label, .run = c, .shell = true, .checked = it.checked, .shortcut = right }),
             .separator => try list.append(a, .{ .separator = true }),
+            .label => try list.append(a, .{ .label = it.label, .enabled = false, .shortcut = right }),
             .submenu => |sub| {
                 if (depth >= max_app_menu_depth) continue;
                 const inner = try itemsAt(a, sub, depth + 1);
@@ -675,6 +677,8 @@ test "a DockApp's menu file: where it is, and what of it becomes rows" {
         \\  "-" SEPARATOR
         \\  "Run" SHEXEC date > /tmp/x
         \\  "Lock" LOCK_SCREEN
+        \\  "Status" SHORTCUT "14:13" LABEL
+        \\  "Auto" CHECKED SHEXEC kill -USR2 1
         \\  "More" MENU
         \\    "Inner" EXEC inner
         \\  "More" END
@@ -684,11 +688,14 @@ test "a DockApp's menu file: where it is, and what of it becomes rows" {
     );
     const items = try itemsFromMenu(a, parsed.menu);
     // The built-in command and the empty submenu are gone.
-    try testing.expectEqual(@as(usize, 4), items.len);
+    try testing.expectEqual(@as(usize, 6), items.len);
     try testing.expectEqualStrings("wl-clock --12h", items[0].run);
     try testing.expect(items[1].separator);
     try testing.expect(items[2].shell);
-    try testing.expectEqualStrings("inner", items[3].sub[0].run);
+    try testing.expect(!items[3].enabled and items[3].run.len == 0);
+    try testing.expectEqualStrings("14:13", items[3].shortcut);
+    try testing.expect(items[4].checked and items[4].shell);
+    try testing.expectEqualStrings("inner", items[5].sub[0].run);
 }
 
 test "a DockApp's rows come first in its tile's menu" {

@@ -1900,6 +1900,47 @@ test "a DockApp's temporary tile goes with the program, and its window is freed"
     try testing.expect(m.dockSlotFor("dockapp:clock") == null);
 }
 
+test "a DockApp that drew at another size is not shown until it has its tile size" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    const clock = try f.open("dockapp:clock");
+    setHints(clock, 48, 48, 48, 48);
+    // Its first picture came in at its own size, not the 48 px we asked for.
+    setActualSize(clock, 64, 64);
+    f.pass();
+    try testing.expect(!f.rec.lastPlace(clock).?.visible);
+    f.pass();
+    try testing.expect(!f.rec.lastPlace(clock).?.visible);
+
+    // It redraws at the size of the tile: now it appears, there to stay.
+    setActualSize(clock, 48, 48);
+    f.pass();
+    try testing.expect(f.rec.lastPlace(clock).?.visible);
+    setActualSize(clock, 64, 64);
+    f.pass();
+    try testing.expect(f.rec.lastPlace(clock).?.visible);
+}
+
+test "a DockApp that never takes the size appears after hold_ms" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    const clock = try f.open("dockapp:clock");
+    setHints(clock, 48, 48, 48, 48);
+    setActualSize(clock, 64, 64);
+    f.pass();
+    try testing.expect(!f.rec.lastPlace(clock).?.visible);
+    try testing.expect(dockhost.holdWaitMs(&f.wm, f.now) != null);
+
+    var i: usize = 0;
+    while (i < dockhost.hold_ms / 16 + 2) : (i += 1) f.pass();
+    try testing.expect(f.rec.lastPlace(clock).?.visible);
+    try testing.expect(dockhost.holdWaitMs(&f.wm, f.now) == null);
+}
+
 test "two DockApps of one name: only the older sits in the tile" {
     var f: Fixture = undefined;
     try f.init();
