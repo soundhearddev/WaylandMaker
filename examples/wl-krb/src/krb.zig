@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Kerberos 5 ticket cache: read it (klist), boil it down to what the tile
-// shows (`Summary`, pure and unit-tested) and make fake caches for --demo.
-//
-// The tickets are read by running the user's own `klist` (MIT Kerberos) with
-// LC_ALL=C, which makes its dates "MM/DD/YY HH:MM:SS", and parsing what it
-// prints. So nothing of Kerberos is linked into wl-krb: no library, no
-// headers at build time, and every ccache type (FILE, KEYRING, KCM, DIR)
-// works as it does on the command line. Renewing, getting and destroying
-// tickets is done by kinit / kdestroy (menufile.zig, job.zig).
 
 const std = @import("std");
 

@@ -1,10 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Command line of wl-krb. Pure, so it can be tested without a compositor.
-//
-// The window's app_id is "dockapp:<n>"; the default <n> is the program's own
-// name, `wl-krb`, so "Keep Icon" in wmaker-wl (which saves the command `<n>`)
-// starts it again.
 
 const std = @import("std");
 const krb = @import("krb.zig");
@@ -27,7 +21,8 @@ pub const usage =
     \\
     \\commands (run with /bin/sh -c; kinit and kdestroy come from your own PATH):
     \\      --renew-cmd CMD    renew the ticket        (default: kinit -R)
-    \\      --kinit-cmd CMD    get a new ticket        (default: ${TERMINAL:-xterm} -e kinit)
+    \\      --kinit-cmd CMD    get a new ticket; reads the password on stdin, the principal is appended
+    \\                         (default: kinit; the password comes from wl-krb's own window)
     \\      --destroy-cmd CMD  destroy the tickets     (default: kdestroy)
     \\
     \\automatic renewal (can also be switched in the menu):
@@ -48,6 +43,7 @@ pub const usage =
     \\      --demo STATE       made-up tickets instead of the real cache: none, valid, expiring, expired
     \\      --snapshot FILE    draw the tile into FILE (PPM image) and exit
     \\      --print-menu       print the menu file for the current tickets and exit
+    \\      --snapshot-prompt FILE  draw the password window into FILE (PPM image) and exit
     \\      --size PX          tile size for --snapshot, 16..256 (default: 64)
     \\
     \\Right click: the menu of wmaker-wl. Left click on the tile: renew at once (or
@@ -66,7 +62,7 @@ pub const Options = struct {
     menu_dir: ?[:0]const u8 = null,
     menu_file: bool = true,
     renew_cmd: [:0]const u8 = "kinit -R",
-    kinit_cmd: [:0]const u8 = "${TERMINAL:-xterm} -e kinit",
+    kinit_cmd: [:0]const u8 = "kinit",
     destroy_cmd: [:0]const u8 = "kdestroy",
     auto_renew: bool = false,
     renew_before_min: u32 = 30,
@@ -74,6 +70,7 @@ pub const Options = struct {
     demo: ?krb.Level = null,
     snapshot: ?[:0]const u8 = null,
     print_menu: bool = false,
+    snapshot_prompt: ?[:0]const u8 = null,
     action: ?Action = null,
     size: u16 = 64,
 };
@@ -126,6 +123,9 @@ pub fn parse(it: anytype) Error!Options {
             o.demo = std.meta.stringToEnum(krb.Level, v) orelse return error.InvalidValue;
         } else if (try value(arg, "", "--size", it)) |v| {
             o.size = try number(u16, v, @intCast(scale.min_side), @intCast(scale.max_side));
+        } else if (try value(arg, "", "--snapshot-prompt", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.snapshot_prompt = v;
         } else if (try value(arg, "", "--snapshot", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.snapshot = v;

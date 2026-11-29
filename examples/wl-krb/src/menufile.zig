@@ -1,30 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// The tile's menu is wmaker-wl's, not ours: the compositor owns the right
-// click on a DockApp tile and shows the rows of the menu file
-//   ~/.config/wmaker-wl/dockapp-menus/<name>.menu
-// above its own entries (docs/DOCKAPPS.md). The file is read each time the
-// menu opens, so wl-krb keeps it up to date: it rewrites it whenever the
-// tickets (or what it says about them) change.
-//
-// This file makes the text and writes it; no Wayland, no menu drawing.
-//
-//   "wl-krb" MENU
-//       "alice@EXAMPLE.ORG"             SHEXEC ... klist ...   (details)
-//       "Valid until 14:13  (7:42 left)" EXEC true
-//       "Service tickets (5)" MENU
-//           "host/files.example.org  14:13" EXEC true
-//       "Service tickets (5)" END
-//       "-" SEPARATOR
-//       "Renew ticket" SHEXEC /path/to/wl-krb --action renew
-//       ...
-//   "wl-krb" END
-//
-// The entries run `wl-krb --action NAME` (action.zig): it runs kinit / kdestroy,
-// logs what happened (log.zig), shows a notification, and pokes the running
-// wl-krb (SIGUSR1: read the tickets now; SIGUSR2: switch automatic renewal)
-// so the tile follows at once. Run straight from the compositor a command
-// would be invisible: nobody sees its output, nothing says whether it worked.
 
 const std = @import("std");
 const krb = @import("krb.zig");
@@ -90,7 +64,7 @@ pub const Opts = struct {
     /// What the last automatic renewal said when it failed ("" = nothing).
     error_text: []const u8 = "",
     renew_cmd: []const u8 = "kinit -R",
-    kinit_cmd: []const u8 = "${TERMINAL:-xterm} -e kinit",
+    kinit_cmd: []const u8 = "kinit",
     destroy_cmd: []const u8 = "kdestroy",
     /// The program's own file name (the process name the actions look for).
     exe: []const u8 = "wl-krb",
@@ -213,8 +187,7 @@ pub fn build(t: *Text, snap: *const krb.Snapshot, now: i64, o: Opts) void {
         .failed => t.info(1, st.no_klist),
         .no_cache => t.info(1, st.no_cache),
         .ok => {
-            // The principal's row shows klist in a terminal.
-            t.row(1, snap.principal.slice(), "SHEXEC", "${TERMINAL:-xterm} -e sh -c 'klist -f; echo; read -r _'");
+            t.info(1, snap.principal.slice());
             if (krb.mainCred(snap)) |cr| {
                 var l: Text = .{};
                 if (sum.level == .expired) {
@@ -364,7 +337,7 @@ test "valid cache: title, rows, submenu, actions, balanced MENU/END" {
     const s = t.slice();
     try std.testing.expect(std.mem.startsWith(u8, s, "\"wl-krb\" MENU\n"));
     try std.testing.expect(std.mem.endsWith(u8, s, "\"wl-krb\" END\n"));
-    try std.testing.expect(has(s, "\"alice@EXAMPLE.ORG\" SHEXEC"));
+    try std.testing.expect(has(s, "\"alice@EXAMPLE.ORG\" EXEC true"));
     try std.testing.expect(has(s, "\"Service tickets (5)\" MENU"));
     try std.testing.expect(has(s, "\"host/files.example.org  ")); // realm left out
     try std.testing.expect(has(s, "\"Renew ticket\" SHEXEC 'wl-krb' --action renew\n"));

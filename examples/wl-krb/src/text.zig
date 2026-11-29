@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// The tile's text: FreeType, grayscale antialiasing. The font is built in
-// (data/font.ttf: Liberation Sans Bold, cut down to ASCII and the ellipsis; SIL OFL, see data/FONT-LICENSE.txt), so there is nothing to find or
-// configure at run time.
 
 const std = @import("std");
 const dr = @import("draw.zig");

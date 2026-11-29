@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// `wl-krb --action NAME`: what a menu entry does. The compositor starts it, so
-// nobody sees its stderr; therefore it
-//   1. runs the command (kinit -R, a terminal with kinit, kdestroy),
-//   2. logs what happened (log.zig: ~/.local/state/wl-krb/wl-krb.log),
-//   3. shows a notification with the result (notify-send, if installed),
-//   4. tells the running wl-krb to look again (SIGUSR1 / SIGUSR2; found in /proc).
 
 const std = @import("std");
 const job = @import("job.zig");
 const krb = @import("krb.zig");
 const log = @import("log.zig");
 const menufile = @import("menufile.zig");
+const prompt = @import("prompt.zig");
+const text = @import("text.zig");
 const options = @import("options.zig");
 
 const c = @cImport({
@@ -19,6 +14,7 @@ const c = @cImport({
     @cInclude("signal.h");
     @cInclude("dirent.h");
     @cInclude("stdio.h");
+    @cInclude("stdlib.h");
 });
 
 /// Run `cmd` with sh and wait for it (`timeout_s` seconds; 0 = for ever).
@@ -116,6 +112,54 @@ fn statusLine(t: *menufile.Text) void {
     }
 }
 
+/// "Get new ticket": our own password window, then kinit with the password on its stdin.
+fn getNewTicket(o: options.Options, exe: []const u8) u8 {
+    const st = &menufile.en;
+    var font = text.Font.open() catch {
+        log.err("cannot start FreeType: no password window", .{});
+        return 1;
+    };
+    defer font.close();
+
+    // The principal the window starts with: the one of the cache, else the user name.
+    var snap: krb.Snapshot = undefined;
+    krb.read(&snap);
+    var user: [128]u8 = undefined;
+    var principal: []const u8 = snap.principal.slice();
+    if (principal.len == 0) {
+        if (c.getenv("USER")) |u| {
+            const s = std.mem.span(u);
+            const n = @min(s.len, user.len);
+            @memcpy(user[0..n], s[0..n]);
+            principal = user[0..n];
+        }
+    }
+
+    var body: menufile.Text = .{};
+    body.raw(st.new_ticket);
+    body.raw(": ");
+    const outcome = prompt.run(&font, o.kinit_cmd, principal) catch |err| {
+        log.err("cannot open the password window: {t}", .{err});
+        body.raw(st.notify_failed);
+        body.raw(" (no password window)");
+        notify(body.slice(), true);
+        return 1;
+    };
+    switch (outcome) {
+        .cancelled => {
+            log.info("cancelled", .{});
+            return 0;
+        },
+        .ok => {
+            statusLine(&body);
+            log.info("result: {s}", .{body.slice()});
+            notify(body.slice(), false);
+            poke(exe, c.SIGUSR1, "read the tickets again");
+            return 0;
+        },
+    }
+}
+
 /// Returns the process exit status.
 pub fn run(a: options.Action, o: options.Options, exe: []const u8) u8 {
     const st = &menufile.en;
@@ -133,9 +177,10 @@ pub fn run(a: options.Action, o: options.Options, exe: []const u8) u8 {
         else => {},
     }
 
+    if (a == .new) return getNewTicket(o, exe);
+
     const cmd = switch (a) {
         .renew => o.renew_cmd,
-        .new => o.kinit_cmd,
         else => o.destroy_cmd,
     };
     const label = switch (a) {
@@ -147,8 +192,7 @@ pub fn run(a: options.Action, o: options.Options, exe: []const u8) u8 {
 
     var body: menufile.Text = .{};
     var failed = false;
-    // A new ticket waits for a person typing a password: no timeout there.
-    const res = runWait(cmd, if (a == .new) 0 else 60);
+    const res = runWait(cmd, 60);
     if (res) |r| {
         if (r.ok) {
             log.info("'{s}' ended fine", .{cmd});

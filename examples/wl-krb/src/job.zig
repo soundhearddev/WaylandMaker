@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// Run kinit / kdestroy (or any shell command) in the background and find out
-// how it ended. One job at a time. The child's stderr goes into a memfd, so
-// "kinit: Ticket expired while renewing credentials" can be shown in the menu.
 
 const std = @import("std");
 const linux = std.os.linux;
@@ -40,7 +36,15 @@ pub const Job = struct {
 
     /// Start `/bin/sh -c cmd`. Returns false if that was not possible.
     pub fn start(j: *Job, cmd: [:0]const u8) bool {
+        return j.startInput(cmd, null);
+    }
+
+    /// Like `start`, with `input` written to the command's stdin (a password for kinit).
+    pub fn startInput(j: *Job, cmd: [:0]const u8, input: ?[]const u8) bool {
         if (j.running()) return false;
+
+        var inp: [2]c_int = .{ -1, -1 };
+        if (input != null and c.pipe(&inp) != 0) return false;
 
         const rc = linux.memfd_create("wl-krb-err", linux.MFD.CLOEXEC);
         if (linux.errno(rc) != .SUCCESS) return false;
@@ -49,14 +53,30 @@ pub const Job = struct {
         var fa: c.posix_spawn_file_actions_t = undefined;
         if (c.posix_spawn_file_actions_init(&fa) != 0) {
             _ = c.close(fd);
+            if (input != null) {
+                _ = c.close(inp[0]);
+                _ = c.close(inp[1]);
+            }
             return false;
         }
         defer _ = c.posix_spawn_file_actions_destroy(&fa);
         _ = c.posix_spawn_file_actions_adddup2(&fa, fd, 2);
+        if (input != null) {
+            _ = c.posix_spawn_file_actions_adddup2(&fa, inp[0], 0);
+            _ = c.posix_spawn_file_actions_addclose(&fa, inp[0]);
+            _ = c.posix_spawn_file_actions_addclose(&fa, inp[1]);
+        }
 
         var argv = [_:null]?[*:0]const u8{ "sh", "-c", cmd.ptr };
         var pid: c.pid_t = 0;
         const err = c.posix_spawn(&pid, "/bin/sh", &fa, null, @ptrCast(&argv), @ptrCast(environ));
+        if (input) |data| {
+            _ = c.close(inp[0]);
+            // The pipe holds far more than a password: this cannot block. (SIGPIPE is
+            // ignored by the caller if the command ended at once.)
+            if (err == 0) _ = c.write(inp[1], data.ptr, data.len);
+            _ = c.close(inp[1]);
+        }
         if (err != 0) {
             _ = c.close(fd);
             return false;
@@ -92,7 +112,7 @@ pub const Job = struct {
         return res;
     }
 
-    /// Leave the child alone on exit (it may be a terminal with a password prompt).
+    /// Leave the child alone on exit (e.g. the password window).
     pub fn abandon(j: *Job) void {
         if (j.errfd >= 0) _ = c.close(j.errfd);
         j.* = .{};
@@ -119,4 +139,26 @@ test "a job that works, and one that fails with a message" {
     }
     try std.testing.expect(!res.?.ok);
     try std.testing.expectEqualStrings("kinit: boom", res.?.text());
+}
+
+test "a password reaches the command on stdin" {
+    var j: Job = .{};
+    try std.testing.expect(j.startInput("read -r pw; [ \"$pw\" = secret ] || { echo 'wrong password' >&2; exit 1; }", "secret\n"));
+    var res: ?Result = null;
+    var i: usize = 0;
+    while (res == null and i < 500) : (i += 1) {
+        res = j.poll();
+        if (res == null) _ = c.usleep(2000);
+    }
+    try std.testing.expect(res.?.ok);
+
+    try std.testing.expect(j.startInput("read -r pw; [ \"$pw\" = secret ] || { echo 'wrong password' >&2; exit 1; }", "nope\n"));
+    res = null;
+    i = 0;
+    while (res == null and i < 500) : (i += 1) {
+        res = j.poll();
+        if (res == null) _ = c.usleep(2000);
+    }
+    try std.testing.expect(!res.?.ok);
+    try std.testing.expectEqualStrings("wrong password", res.?.text());
 }

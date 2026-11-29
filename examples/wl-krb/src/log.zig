@@ -1,11 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// What wl-krb does, where you can see it: every line goes to stderr and to
-//   $XDG_STATE_HOME/wl-krb/wl-krb.log   (else ~/.local/state/wl-krb/wl-krb.log)
-// "daemon" lines come from the DockApp itself, "action" lines from the menu
-// entries (they run `wl-krb --action ...`, started by the compositor, whose
-// stderr nobody sees). -v adds the DEBUG lines. The file is cut to a fresh
-// one (the old one kept as .1) when it gets bigger than 256 KB.
 
 const std = @import("std");
 
@@ -90,7 +83,7 @@ fn write(level: []const u8, comptime fmt: []const u8, args: anytype) void {
     var line: [1100]u8 = undefined;
     const out = std.fmt.bufPrint(&line, "{d:0>2}:{d:0>2}:{d:0>2} {s:<6} {s:<5} {s}\n", .{
         @as(u32, @intCast(tm.tm_hour)), @as(u32, @intCast(tm.tm_min)), @as(u32, @intCast(tm.tm_sec)),
-        tag, level, body,
+        tag,                            level,                         body,
     }) catch line[0..line.len];
     std.debug.print("{s}", .{out});
     if (file) |f| {

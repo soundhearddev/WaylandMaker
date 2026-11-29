@@ -1,20 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// wl-krb: a Kerberos 5 ticket DockApp for wmaker-wl, built on the wl-battery /
-// wl-clock DockApp recipe:
-//   1. app_id "dockapp:<n>", <n> being the program's own name.
-//   2. No size hint: the compositor proposes one whole Dock tile (`dock_size`,
-//      64 px by default); the face is drawn at exactly that size.
-// wmaker-wl does the rest (Dock tile, no frame, every workspace).
-//
-// The tile shows how long the ticket-granting ticket still lives. The menu is
-// wmaker-wl's: a right click on the tile opens the compositor's tile menu, which
-// shows the rows of `dockapp-menus/<n>.menu` above its own entries. wl-krb
-// writes that file (menufile.zig) and keeps it current; the menu's commands run
-// the user's own kinit / kdestroy and then poke wl-krb with SIGUSR1 / SIGUSR2.
-// Optionally the ticket is renewed automatically before it runs out.
-//
-// Put `wl-krb &` in ~/.config/wmaker-wl/autostart.
 
 const std = @import("std");
 const posix = std.posix;
@@ -25,12 +9,14 @@ const xdg = wayland.client.xdg;
 const wp = wayland.client.wp;
 
 const action = @import("action.zig");
+const draw = @import("draw.zig");
 const face = @import("face.zig");
 const job = @import("job.zig");
 const krb = @import("krb.zig");
 const log = @import("log.zig");
 const menufile = @import("menufile.zig");
 const options = @import("options.zig");
+const prompt = @import("prompt.zig");
 const scale = @import("scale.zig");
 const shmbuf = @import("shmbuf.zig");
 const text = @import("text.zig");
@@ -52,6 +38,7 @@ test {
     _ = @import("log.zig");
     _ = @import("menufile.zig");
     _ = @import("options.zig");
+    _ = @import("prompt.zig");
     _ = @import("scale.zig");
     _ = @import("text.zig");
 }
@@ -165,7 +152,7 @@ pub fn main(init: std.process.Init) !void {
         log.init(opts.verbose, "action");
         std.process.exit(action.run(a, state.opts, state.exe));
     }
-    const logging = !opts.print_menu and opts.snapshot == null;
+    const logging = !opts.print_menu and opts.snapshot == null and opts.snapshot_prompt == null;
     if (logging) log.init(opts.verbose, "daemon");
 
     // ---- font and picture: both built in (data/font.ttf, data/icon.png) ------------
@@ -184,6 +171,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (opts.snapshot != null) return snapshot(&state);
+    if (opts.snapshot_prompt) |path| return snapshotPrompt(&state, path);
 
     const gpa = init.gpa;
 
@@ -353,6 +341,19 @@ fn snapshot(state: *State) !void {
     };
 }
 
+fn snapshotPrompt(state: *State, path: [:0]const u8) !void {
+    var px: [prompt.win_w * prompt.win_h]u32 = undefined;
+    var form: prompt.Form = .{};
+    form.principal.set("alice@EXAMPLE.ORG");
+    form.password.insert("hunter2hunter2");
+    form.setMessage("kinit: Preauthentication failed while getting initial credentials", true);
+    prompt.render(draw.Surface.init(&px, prompt.win_w, prompt.win_h), &state.font, &form, true);
+    writePpm(path, &px, prompt.win_w, prompt.win_h) catch |err| {
+        std.debug.print("wl-krb: cannot write {s}: {t}\n", .{ path, err });
+        std.process.exit(1);
+    };
+}
+
 /// Binary PPM (P6), no alpha. libc stdio on purpose: free of the std.Io plumbing.
 fn writePpm(path: [:0]const u8, px: []const u32, w: i32, h: i32) !void {
     const f = c.fopen(path.ptr, "wb") orelse return error.OpenFailed;
@@ -452,9 +453,9 @@ fn setError(state: *State, msg: []const u8) void {
 fn pollJob(state: *State) void {
     const res = state.job.poll() orelse return;
     if (res.ok) {
-        log.info("auto-renew: ok", .{});
+        log.info("background job ended: ok", .{});
     } else {
-        log.warn("auto-renew failed (exit {d}){s}{s}", .{ res.code, if (res.text().len > 0) ": " else "", res.text() });
+        log.warn("background job failed (exit {d}){s}{s}", .{ res.code, if (res.text().len > 0) ": " else "", res.text() });
         setError(state, if (res.text().len > 0) res.text() else "failed");
     }
     state.force = true;
@@ -482,8 +483,16 @@ fn handlePending(state: *State) void {
                 setError(state, "cannot start /bin/sh");
                 log.err("cannot start /bin/sh", .{});
             }
+        } else if (!state.job.running() and (state.sum.level == .none or state.sum.level == .expired)) {
+            // No usable ticket: a click asks for a new one (the password window).
+            var q: [512]u8 = undefined;
+            var cmd: [640:0]u8 = undefined;
+            if (std.fmt.bufPrintZ(&cmd, "{s} --action new", .{menufile.shq(&q, state.exe_path)})) |line| {
+                log.info("click on the tile: no ticket, opening the password window", .{});
+                if (!state.job.start(line)) log.err("cannot start the password window", .{});
+            } else |_| {}
         } else {
-            log.info("click on the tile: nothing to renew ({s}), reading the tickets again", .{if (state.job.running()) "a renewal is running" else "no renewable ticket"});
+            log.info("click on the tile: nothing to renew ({s}), reading the tickets again", .{if (state.job.running()) "a job is running" else "the ticket is not renewable"});
         }
         state.force = true;
     }

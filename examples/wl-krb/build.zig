@@ -39,6 +39,7 @@ pub fn build(b: *std.Build) void {
     exe_module.linkSystemLibrary("wayland-client", .{});
     exe_module.linkSystemLibrary("freetype2", .{}); // the tile's text
     exe_module.linkSystemLibrary("libpng", .{}); // decodes the tile picture
+    exe_module.linkSystemLibrary("xkbcommon", .{}); // what a key types in the password window
     // Built in, nothing to find at run time: the tile picture (replace data/icon.png and
     // rebuild) and the font (data/font.ttf, Liberation Sans Bold cut down; see data/FONT-LICENSE.txt).
     exe_module.addAnonymousImport("icon_png", .{ .root_source_file = b.path("data/icon.png") });

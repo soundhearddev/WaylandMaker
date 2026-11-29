@@ -14,6 +14,7 @@ pkgs.mkShell {
     wayland-protocols
     freetype
     libpng
+    libxkbcommon
     stdenv.cc
     krb5 # only for `klist` / `kinit` when trying it out
   ];
@@ -24,5 +25,5 @@ pkgs.mkShell {
     (pkgs.lib.makeSearchPathOutput "dev" "share/pkgconfig" [ pkgs.wayland-protocols ])
   ];
 
-  LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.wayland pkgs.freetype pkgs.libpng ];
+  LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.wayland pkgs.freetype pkgs.libpng pkgs.libxkbcommon ];
 }
