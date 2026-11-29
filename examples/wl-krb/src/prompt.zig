@@ -27,15 +27,9 @@ const c = @cImport({
 pub const Field = struct {
     buf: [256]u8 = undefined,
     len: usize = 0,
-    secret: bool = false,
 
     pub fn slice(f: *const Field) []const u8 {
         return f.buf[0..f.len];
-    }
-
-    pub fn set(f: *Field, s: []const u8) void {
-        f.len = 0;
-        f.insert(s);
     }
 
     pub fn insert(f: *Field, s: []const u8) void {
@@ -66,27 +60,27 @@ pub const Field = struct {
     }
 };
 
-pub const Which = enum { principal, password };
-
 pub const Form = struct {
-    principal: Field = .{},
-    password: Field = .{ .secret = true },
-    focus: Which = .password,
+    /// Who the password is for ("" = kinit's default principal).
+    principal: []const u8 = "",
+    password: Field = .{},
+    /// What replaces the prompt line: an error, "Asking the KDC ...".
     message: [160]u8 = undefined,
     message_len: usize = 0,
-    message_bad: bool = false,
     /// kinit is running: the form is locked.
     busy: bool = false,
 
-    pub fn field(f: *Form, w: Which) *Field {
-        return if (w == .principal) &f.principal else &f.password;
-    }
-
-    pub fn setMessage(f: *Form, s: []const u8, bad: bool) void {
+    pub fn setMessage(f: *Form, s: []const u8) void {
         const n = @min(s.len, f.message.len);
         @memcpy(f.message[0..n], s[0..n]);
         f.message_len = n;
-        f.message_bad = bad;
+    }
+
+    /// The line above the field.
+    pub fn line(f: *const Form, buf: []u8) []const u8 {
+        if (f.message_len > 0) return f.message[0..f.message_len];
+        if (f.principal.len == 0) return "Password:";
+        return std.fmt.bufPrint(buf, "Password for {s}:", .{f.principal}) catch "Password:";
     }
 };
 
@@ -97,146 +91,76 @@ const sym_return = 0xff0d;
 const sym_kp_enter = 0xff8d;
 const sym_escape = 0xff1b;
 const sym_backspace = 0xff08;
-const sym_tab = 0xff09;
-const sym_iso_left_tab = 0xfe20;
 
 /// One key press: `sym` and the text it types ("" for keys that type nothing).
 pub fn handleKey(f: *Form, sym: u32, typed: []const u8) Outcome {
     if (sym == sym_escape) return .cancel; // allowed while busy: closes the window
     if (f.busy) return .none;
     switch (sym) {
-        sym_return, sym_kp_enter => {
-            if (f.focus == .principal) {
-                f.focus = .password;
-                return .redraw;
-            }
-            return .submit;
-        },
-        sym_tab, sym_iso_left_tab => {
-            f.focus = if (f.focus == .principal) .password else .principal;
-            return .redraw;
-        },
+        sym_return, sym_kp_enter => return .submit,
         sym_backspace => {
-            f.field(f.focus).backspace();
+            f.password.backspace();
             return .redraw;
         },
         else => {},
     }
     // Control characters (and DEL) are not text.
     if (typed.len == 0 or typed[0] < 0x20 or typed[0] == 0x7f) return .none;
-    f.field(f.focus).insert(typed);
+    f.password.insert(typed);
     return .redraw;
 }
 
 // ----------------------------------------------------------------------------
-// Look
+// Look: a strict Window Maker / NeXT panel, nothing else
 // ----------------------------------------------------------------------------
 
-pub const win_w = 360;
-pub const win_h = 176;
-const margin = 14;
-const field_h = 26;
+pub const win_w = 340;
+pub const win_h = 68;
+const margin = 12;
+const field_y = 32;
+const field_h = 24;
 
-const Rect = struct {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-
-    fn has(r: Rect, px: i32, py: i32) bool {
-        return px >= r.x and py >= r.y and px < r.x + r.w and py < r.y + r.h;
-    }
-};
-
-const r_principal: Rect = .{ .x = margin, .y = 28, .w = win_w - 2 * margin, .h = field_h };
-const r_password: Rect = .{ .x = margin, .y = 78, .w = win_w - 2 * margin, .h = field_h };
-const r_cancel: Rect = .{ .x = win_w - margin - 164, .y = win_h - margin - 28, .w = 76, .h = 28 };
-const r_ok: Rect = .{ .x = win_w - margin - 80, .y = win_h - margin - 28, .w = 80, .h = 28 };
-
-pub const Hit = enum { none, principal, password, ok, cancel };
-
-pub fn hit(x: i32, y: i32) Hit {
-    if (r_principal.has(x, y)) return .principal;
-    if (r_password.has(x, y)) return .password;
-    if (r_ok.has(x, y)) return .ok;
-    if (r_cancel.has(x, y)) return .cancel;
-    return .none;
-}
-
-const col_bg: u32 = 0xffbebebe;
+const col_bg: u32 = 0xffaeaeae;
 const col_light: u32 = 0xffffffff;
-const col_dark: u32 = 0xff6a6a6a;
+const col_dark: u32 = 0xff555555;
 const col_black: u32 = 0xff000000;
 const col_field: u32 = 0xffffffff;
-const col_dim: u32 = 0xff4a4a4a;
-const col_bad: u32 = 0xff9c1010;
 
-fn drawField(s: draw.Surface, f: *text.Font, r: Rect, fld: *const Field, focused: bool, cursor: bool) void {
-    draw.fillRect(s, r.x, r.y, r.w, r.h, col_field);
-    draw.bevel(s, r.x - 1, r.y - 1, r.w + 2, r.h + 2, col_dark, col_light);
-    if (focused) draw.bevel(s, r.x, r.y, r.w, r.h, col_black, col_black);
-    const pad = 6;
-    const inner = r.w - 2 * pad;
-    const base = r.y + @divFloor(r.h + f.digitHeight(), 2);
-    var end_x = r.x + pad;
-    if (fld.secret) {
-        // One disc per character; when there are too many, the last ones.
-        const step = 11;
-        const fit: usize = @intCast(@max(@divFloor(inner, step), 1));
-        const n = fld.chars();
-        const shown = @min(n, fit);
-        for (0..shown) |i| {
-            const cx: f32 = @floatFromInt(r.x + pad + 4 + @as(i32, @intCast(i)) * step);
-            draw.fillRing(s, cx, @floatFromInt(r.y + @divFloor(r.h, 2)), 3.4, 0, col_black, 1);
-        }
-        end_x = r.x + pad + @as(i32, @intCast(shown)) * step;
-    } else {
-        // The end of the text, if it is too long for the field.
-        var str = fld.slice();
-        while (str.len > 0 and f.width(str) > inner) str = str[(std.unicode.utf8ByteSequenceLength(str[0]) catch 1)..];
-        end_x += f.draw(s, r.x + pad, base, str, col_black);
-    }
-    if (focused and cursor) draw.fillRect(s, end_x + 1, r.y + 5, 1, r.h - 10, col_black);
-}
-
-fn drawButton(s: draw.Surface, f: *text.Font, r: Rect, label: []const u8, default: bool, disabled: bool) void {
-    draw.fillRect(s, r.x, r.y, r.w, r.h, col_bg);
-    draw.bevel(s, r.x, r.y, r.w, r.h, col_light, col_dark);
-    draw.bevel(s, r.x + 1, r.y + 1, r.w - 2, r.h - 2, col_light, col_dark);
-    if (default) draw.bevel(s, r.x - 1, r.y - 1, r.w + 2, r.h + 2, col_black, col_black);
-    const w = f.width(label);
-    const base = r.y + @divFloor(r.h + f.digitHeight(), 2);
-    _ = f.draw(s, r.x + @divFloor(r.w - w, 2), base, label, if (disabled) col_dark else col_black);
-}
-
-pub fn render(s: draw.Surface, f: *text.Font, form: *const Form, cursor_on: bool) void {
+pub fn render(s: draw.Surface, f: *text.Font, form: *const Form) void {
+    f.bold = false;
     f.setSize(13);
     draw.fillRect(s, 0, 0, s.w, s.h, col_bg);
-    const asc = f.ascent();
-    _ = f.draw(s, margin, r_principal.y - 8, "Principal", col_black);
-    _ = f.draw(s, margin, r_password.y - 8, "Password", col_black);
-    drawField(s, f, r_principal, &form.principal, form.focus == .principal and !form.busy, cursor_on);
-    drawField(s, f, r_password, &form.password, form.focus == .password and !form.busy, cursor_on);
+    draw.bevelThick(s, 0, 0, s.w, s.h, 2, col_light, col_dark);
 
-    // Message line: an error, "asking ...", or the key hints.
-    const msg_y = r_password.y + field_h + 6 + asc;
-    if (form.message_len > 0) {
-        // Cut to the window width, with an ellipsis.
-        var m: []const u8 = form.message[0..form.message_len];
-        const room = win_w - 2 * margin;
-        const color = if (form.message_bad) col_bad else col_dim;
-        if (f.width(m) <= room) {
-            _ = f.draw(s, margin, msg_y, m, color);
-        } else {
-            while (m.len > 0 and f.width(m) + f.width("…") > room) m = m[0 .. m.len - 1];
-            const w = f.draw(s, margin, msg_y, m, color);
-            _ = f.draw(s, margin + w, msg_y, "…", color);
-        }
+    // The line above the field, cut to the window width.
+    var lb: [220]u8 = undefined;
+    var m: []const u8 = form.line(&lb);
+    const room = win_w - 2 * margin;
+    const base = margin + f.ascent();
+    if (f.width(m) <= room) {
+        _ = f.draw(s, margin, base, m, col_black);
     } else {
-        _ = f.draw(s, margin, msg_y, "Enter = OK   Tab = next field   Esc = cancel", col_dim);
+        while (m.len > 0 and f.width(m) + f.width("...") > room) m = m[0 .. m.len - 1];
+        const w = f.draw(s, margin, base, m, col_black);
+        _ = f.draw(s, margin + w, base, "...", col_black);
     }
-    drawButton(s, f, r_cancel, "Cancel", false, false);
-    drawButton(s, f, r_ok, "OK", true, form.busy);
+
+    // The field: a recessed white box; one asterisk per character, the last ones if too many.
+    const fx: i32 = margin;
+    const fw: i32 = win_w - 2 * margin;
+    draw.fillRect(s, fx, field_y, fw, field_h, col_field);
+    draw.bevelThick(s, fx - 2, field_y - 2, fw + 4, field_h + 4, 2, col_dark, col_light);
+    const star = f.width("*");
+    const step = @max(star + 2, 1);
+    const fit: usize = @intCast(@max(@divFloor(fw - 12, step), 1));
+    const shown = @min(form.password.chars(), fit);
+    const text_base = field_y + @divFloor(field_h + f.digitHeight(), 2) + 2;
+    var x: i32 = fx + 6;
+    for (0..shown) |_| {
+        _ = f.draw(s, x, text_base, "*", col_black);
+        x += step;
+    }
+    if (!form.busy) draw.fillRect(s, x + 1, field_y + 4, 1, field_h - 8, col_black);
 }
 
 // ----------------------------------------------------------------------------
@@ -266,7 +190,6 @@ const State = struct {
     wm_base: ?*xdg.WmBase = null,
     seat: ?*wl.Seat = null,
     keyboard: ?*wl.Keyboard = null,
-    pointer: ?*wl.Pointer = null,
     surface: *wl.Surface = undefined,
     pair: shmbuf.Pair = .{},
 
@@ -274,29 +197,23 @@ const State = struct {
     xkb_keymap: ?*c.struct_xkb_keymap = null,
     xkb_state: ?*c.struct_xkb_state = null,
 
-    pointer_x: i32 = 0,
-    pointer_y: i32 = 0,
     got_focus: bool = false,
     configured: bool = false,
     dirty: bool = true,
-    cursor_on: bool = true,
     done: bool = false,
     result: Result = .cancelled,
 
     job: job.Job = .{},
-    asked_for_focus: bool = false,
 };
 
-/// Ask for a password and run `kinit_cmd [principal]` with it. `principal` is
-/// what the principal field starts with. Blocks until done or cancelled.
+/// Ask for a password and run `kinit_cmd [principal]` with it. Blocks until it
+/// worked or the window was cancelled / closed. `principal` "" = kinit's default.
 pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error{ NoDisplay, NoGlobals, Failed }!Result {
     var st: State = .{ .kinit_cmd = kinit_cmd, .font = font };
     defer st.form.password.wipe();
     // A command that ends at once must not kill us with SIGPIPE when we hand it the password.
     _ = c.signal(c.SIGPIPE, c.SIG_IGN);
-
-    st.form.principal.set(principal);
-    st.form.focus = if (principal.len > 0) .password else .principal;
+    st.form.principal = principal;
 
     const display = wl.Display.connect(null) catch {
         log.err("password window: cannot connect to the compositor (is $WAYLAND_DISPLAY set?)", .{});
@@ -327,7 +244,7 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
     const toplevel = xdg_surface.getToplevel() catch return error.Failed;
     defer toplevel.destroy();
     toplevel.setListener(*State, toplevelListener, &st);
-    toplevel.setTitle("Kerberos password");
+    toplevel.setTitle("Kerberos");
     toplevel.setAppId("wl-krb-password");
     toplevel.setMinSize(win_w, win_h);
     toplevel.setMaxSize(win_w, win_h);
@@ -336,9 +253,10 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
     defer if (st.job.running()) st.job.abandon();
 
     log.info("password window opened (principal '{s}')", .{principal});
-    var blink: u32 = 0;
+    var waited_ms: u32 = 0;
+    var warned = false;
     while (!st.done) {
-        if (st.configured and st.dirty) draw_(&st, shm);
+        if (st.configured and st.dirty) drawWindow(&st, shm);
         if (st.job.running()) finishJob(&st);
 
         while (!display.prepareRead()) {
@@ -346,7 +264,7 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
         }
         if (display.flush() == .AGAIN) {}
         var pfd = [1]c.struct_pollfd{.{ .fd = display.getFd(), .events = c.POLLIN, .revents = 0 }};
-        const rc = c.poll(&pfd, 1, 250);
+        const rc = c.poll(&pfd, 1, 100);
         if (rc > 0 and pfd[0].revents & c.POLLIN != 0) {
             if (display.readEvents() != .SUCCESS) return error.Failed;
         } else {
@@ -355,13 +273,9 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
         }
         if (display.dispatchPending() != .SUCCESS) return error.Failed;
 
-        blink += 1; // every 250 ms
-        if (blink % 2 == 0) {
-            st.cursor_on = !st.cursor_on;
-            st.dirty = true;
-        }
-        if (!st.got_focus and blink == 12 and !st.asked_for_focus) {
-            st.asked_for_focus = true;
+        waited_ms += 100;
+        if (!st.got_focus and !warned and waited_ms >= 3000) {
+            warned = true;
             log.warn("password window: no keyboard focus after 3 s: click into the window", .{});
         }
     }
@@ -369,14 +283,14 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
     return st.result;
 }
 
-fn draw_(st: *State, shm: *wl.Shm) void {
+fn drawWindow(st: *State, shm: *wl.Shm) void {
     st.pair.ensure(shm, win_w, win_h) catch |err| {
         log.err("password window: cannot make buffers: {t}", .{err});
         st.done = true;
         return;
     };
     const idx = st.pair.acquire() orelse return;
-    render(draw.Surface.init(st.pair.pixelsOf(idx), win_w, win_h), st.font, &st.form, st.cursor_on);
+    render(draw.Surface.init(st.pair.pixelsOf(idx), win_w, win_h), st.font, &st.form);
     st.surface.attach(st.pair.bufs[idx].buffer, 0, 0);
     st.surface.damageBuffer(0, 0, win_w, win_h);
     st.surface.commit();
@@ -387,20 +301,15 @@ fn draw_(st: *State, shm: *wl.Shm) void {
 fn submit(st: *State) void {
     const f = &st.form;
     if (f.busy) return;
-    if (f.password.len == 0) {
-        f.setMessage("Type the password first.", true);
-        f.focus = .password;
-        st.dirty = true;
-        return;
-    }
+    if (f.password.len == 0) return; // nothing typed yet
     var q: [512]u8 = undefined;
     var cmd: [1024:0]u8 = undefined;
     const line = if (f.principal.len > 0)
-        std.fmt.bufPrintZ(&cmd, "{s} {s}", .{ st.kinit_cmd, menufile.shq(&q, f.principal.slice()) })
+        std.fmt.bufPrintZ(&cmd, "{s} {s}", .{ st.kinit_cmd, menufile.shq(&q, f.principal) })
     else
         std.fmt.bufPrintZ(&cmd, "{s}", .{st.kinit_cmd});
     const cmdz = line catch {
-        f.setMessage("The command is too long.", true);
+        f.setMessage("The command is too long.");
         st.dirty = true;
         return;
     };
@@ -413,11 +322,11 @@ fn submit(st: *State) void {
     std.crypto.secureZero(u8, &input);
     f.password.wipe();
     if (!started) {
-        f.setMessage("Cannot start the command.", true);
+        f.setMessage("Cannot start the command.");
         log.err("password window: cannot start '{s}'", .{cmdz});
     } else {
         f.busy = true;
-        f.setMessage("Asking the KDC ...", false);
+        f.setMessage("Asking the KDC ...");
     }
     st.dirty = true;
 }
@@ -435,28 +344,7 @@ fn finishJob(st: *State) void {
     }
     log.warn("kinit failed (exit {d}){s}{s}", .{ res.code, if (res.text().len > 0) ": " else "", res.text() });
     var msg: [160]u8 = undefined;
-    const m = if (res.text().len > 0) res.text() else std.fmt.bufPrint(&msg, "kinit failed (exit {d})", .{res.code}) catch "kinit failed";
-    f.setMessage(m, true);
-    f.focus = .password;
-}
-
-fn click(st: *State, h: Hit) void {
-    switch (h) {
-        .principal => if (!st.form.busy) {
-            st.form.focus = .principal;
-            st.dirty = true;
-        },
-        .password => if (!st.form.busy) {
-            st.form.focus = .password;
-            st.dirty = true;
-        },
-        .ok => submit(st),
-        .cancel => {
-            st.result = .cancelled;
-            st.done = true;
-        },
-        .none => {},
-    }
+    f.setMessage(if (res.text().len > 0) res.text() else std.fmt.bufPrint(&msg, "kinit failed (exit {d})", .{res.code}) catch "kinit failed");
 }
 
 // ----------------------------------------------------------------------------
@@ -516,11 +404,6 @@ fn seatListener(seat: *wl.Seat, event: wl.Seat.Event, st: *State) void {
                 st.keyboard = kb;
                 kb.setListener(*State, keyboardListener, st);
             }
-            if (caps.capabilities.pointer and st.pointer == null) {
-                const p = seat.getPointer() catch return;
-                st.pointer = p;
-                p.setListener(*State, pointerListener, st);
-            }
         },
         else => {},
     }
@@ -562,8 +445,9 @@ fn keyboardListener(_: *wl.Keyboard, event: wl.Keyboard.Event, st: *State) void 
             switch (handleKey(&st.form, sym, typed)) {
                 .none => {},
                 .redraw => {
+                    // Typing after an error: the prompt line comes back.
+                    if (st.form.message_len > 0 and !st.form.busy) st.form.message_len = 0;
                     st.dirty = true;
-                    st.cursor_on = true;
                 },
                 .submit => submit(st),
                 .cancel => {
@@ -572,21 +456,6 @@ fn keyboardListener(_: *wl.Keyboard, event: wl.Keyboard.Event, st: *State) void 
                 },
             }
         },
-        else => {},
-    }
-}
-
-fn pointerListener(_: *wl.Pointer, event: wl.Pointer.Event, st: *State) void {
-    switch (event) {
-        .enter => |e| {
-            st.pointer_x = e.surface_x.toInt();
-            st.pointer_y = e.surface_y.toInt();
-        },
-        .motion => |m| {
-            st.pointer_x = m.surface_x.toInt();
-            st.pointer_y = m.surface_y.toInt();
-        },
-        .button => |b| if (b.state == .pressed and b.button == 0x110) click(st, hit(st.pointer_x, st.pointer_y)),
         else => {},
     }
 }
@@ -617,48 +486,48 @@ test "Field: UTF-8 aware backspace, wipe, limits" {
     try std.testing.expectEqual(@as(usize, 0), f.len);
 }
 
-test "handleKey: typing, Tab, Return, Escape, control characters" {
-    var f: Form = .{};
-    f.principal.set("alice");
-    try std.testing.expectEqual(Which.password, f.focus);
+test "handleKey: typing, Backspace, Return, Escape, control characters" {
+    var f: Form = .{ .principal = "alice" };
     try std.testing.expectEqual(Outcome.redraw, handleKey(&f, 'p', "p"));
     try std.testing.expectEqual(Outcome.redraw, handleKey(&f, 'w', "w"));
     try std.testing.expectEqualStrings("pw", f.password.slice());
     try std.testing.expectEqual(Outcome.none, handleKey(&f, 0xff51, "\x1b")); // a control char types nothing
     try std.testing.expectEqual(Outcome.none, handleKey(&f, 0xffe1, "")); // Shift
+    try std.testing.expectEqual(Outcome.none, handleKey(&f, 0xff09, "\t")); // Tab: there is only one field
     try std.testing.expectEqual(Outcome.redraw, handleKey(&f, sym_backspace, "\x08"));
     try std.testing.expectEqualStrings("p", f.password.slice());
-    try std.testing.expectEqual(Outcome.redraw, handleKey(&f, sym_tab, "\t"));
-    try std.testing.expectEqual(Which.principal, f.focus);
-    try std.testing.expectEqual(Outcome.redraw, handleKey(&f, sym_return, "\r")); // Return in principal: on to password
-    try std.testing.expectEqual(Which.password, f.focus);
     try std.testing.expectEqual(Outcome.submit, handleKey(&f, sym_return, "\r"));
+    try std.testing.expectEqual(Outcome.submit, handleKey(&f, sym_kp_enter, "\r"));
     f.busy = true;
     try std.testing.expectEqual(Outcome.none, handleKey(&f, 'x', "x")); // locked while kinit runs
+    try std.testing.expectEqual(Outcome.none, handleKey(&f, sym_return, "\r"));
     try std.testing.expectEqual(Outcome.cancel, handleKey(&f, sym_escape, "\x1b"));
 }
 
-test "hit: fields and buttons" {
-    try std.testing.expectEqual(Hit.principal, hit(r_principal.x + 3, r_principal.y + 3));
-    try std.testing.expectEqual(Hit.password, hit(r_password.x + 3, r_password.y + 3));
-    try std.testing.expectEqual(Hit.ok, hit(r_ok.x + 3, r_ok.y + 3));
-    try std.testing.expectEqual(Hit.cancel, hit(r_cancel.x + 3, r_cancel.y + 3));
-    try std.testing.expectEqual(Hit.none, hit(0, 0));
+test "Form.line: prompt, no principal, message replaces it" {
+    var b: [220]u8 = undefined;
+    var f: Form = .{ .principal = "alice@EXAMPLE.ORG" };
+    try std.testing.expectEqualStrings("Password for alice@EXAMPLE.ORG:", f.line(&b));
+    f.principal = "";
+    try std.testing.expectEqualStrings("Password:", f.line(&b));
+    f.setMessage("kinit: Preauthentication failed");
+    try std.testing.expectEqualStrings("kinit: Preauthentication failed", f.line(&b));
 }
 
-test "render: opaque, shows the fields, long input does not overflow" {
+test "render: opaque; long principal, long message and long password do not overflow" {
     var font = try text.Font.open();
     defer font.close();
     var px: [win_w * win_h]u32 = undefined;
     const s = draw.Surface.init(&px, win_w, win_h);
-    var f: Form = .{};
-    f.principal.set("a-very-long-principal-name-that-will-not-fit-into-the-field@EXAMPLE.ORG");
-    f.password.insert("0123456789012345678901234567890123456789");
-    f.setMessage("kinit: Preauthentication failed", true);
-    render(s, &font, &f, true);
+    var f: Form = .{ .principal = "a-very-long-principal-name-that-will-not-fit-into-the-window@EXAMPLE.ORG" };
+    f.password.insert("0123456789012345678901234567890123456789012345678901234567890123456789");
+    render(s, &font, &f);
     for (px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
-    // A disc is drawn for the first password character.
-    try std.testing.expect(s.get(r_password.x + 10, r_password.y + 13) != col_field);
+    f.setMessage("kinit: Preauthentication failed while getting initial credentials, please try again later");
+    render(s, &font, &f);
+    // The field is white inside, with the frame around it.
+    try std.testing.expectEqual(col_field, s.get(win_w - margin - 3, field_y + 2));
+    try std.testing.expectEqual(col_dark, s.get(margin - 2, field_y + 5));
 }
 
 test "xkbcommon: the layout decides what a key types" {

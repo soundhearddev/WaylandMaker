@@ -8,13 +8,17 @@ const c = @cImport({
     @cInclude("freetype/freetype.h");
 });
 
-const font_data = @embedFile("font_ttf");
+const bold_data = @embedFile("font_ttf");
+const regular_data = @embedFile("font_regular_ttf");
 
 const load_render: i32 = 1 << 2; // FT_LOAD_RENDER
 
 pub const Font = struct {
     lib: c.FT_Library = null,
-    face: c.FT_Face = null,
+    bold_face: c.FT_Face = null,
+    regular_face: c.FT_Face = null,
+    /// Which of the two the next measuring / drawing uses.
+    bold: bool = true,
     size: i32 = 0,
 
     pub const Error = error{FreeType};
@@ -23,12 +27,15 @@ pub const Font = struct {
         var f: Font = .{};
         if (c.FT_Init_FreeType(&f.lib) != 0) return error.FreeType;
         errdefer _ = c.FT_Done_FreeType(f.lib);
-        if (c.FT_New_Memory_Face(f.lib, font_data.ptr, @intCast(font_data.len), 0, &f.face) != 0) return error.FreeType;
+        if (c.FT_New_Memory_Face(f.lib, bold_data.ptr, @intCast(bold_data.len), 0, &f.bold_face) != 0) return error.FreeType;
+        errdefer _ = c.FT_Done_Face(f.bold_face);
+        if (c.FT_New_Memory_Face(f.lib, regular_data.ptr, @intCast(regular_data.len), 0, &f.regular_face) != 0) return error.FreeType;
         return f;
     }
 
     pub fn close(f: *Font) void {
-        if (f.face != null) _ = c.FT_Done_Face(f.face);
+        if (f.regular_face != null) _ = c.FT_Done_Face(f.regular_face);
+        if (f.bold_face != null) _ = c.FT_Done_Face(f.bold_face);
         if (f.lib != null) _ = c.FT_Done_FreeType(f.lib);
         f.* = .{};
     }
@@ -37,32 +44,37 @@ pub const Font = struct {
     pub fn setSize(f: *Font, px: i32) void {
         const n: i32 = @max(px, 5);
         if (n == f.size) return;
-        _ = c.FT_Set_Pixel_Sizes(f.face, 0, @intCast(n));
+        _ = c.FT_Set_Pixel_Sizes(f.bold_face, 0, @intCast(n));
+        _ = c.FT_Set_Pixel_Sizes(f.regular_face, 0, @intCast(n));
         f.size = n;
+    }
+
+    fn cur(f: *const Font) c.FT_Face {
+        return if (f.bold) f.bold_face else f.regular_face;
     }
 
     /// Distance from the baseline up to the top of a line, in px.
     pub fn ascent(f: *const Font) i32 {
-        return @intCast((f.face.*.size.*.metrics.ascender + 63) >> 6);
+        return @intCast((f.cur().*.size.*.metrics.ascender + 63) >> 6);
     }
 
     /// Distance from the baseline down to the bottom of a line, in px.
     pub fn descent(f: *const Font) i32 {
-        return @intCast((-f.face.*.size.*.metrics.descender + 63) >> 6);
+        return @intCast((-f.cur().*.size.*.metrics.descender + 63) >> 6);
     }
 
     /// Height of the figures (what a centred number is centred by).
     pub fn digitHeight(f: *const Font) i32 {
-        if (c.FT_Load_Char(f.face, '0', load_render) != 0) return f.size;
-        return @intCast(f.face.*.glyph.*.bitmap_top);
+        if (c.FT_Load_Char(f.cur(), '0', load_render) != 0) return f.size;
+        return @intCast(f.cur().*.glyph.*.bitmap_top);
     }
 
     pub fn width(f: *const Font, s: []const u8) i32 {
         var w: i32 = 0;
         var it = codepoints(s);
         while (it.next()) |cp| {
-            if (c.FT_Load_Char(f.face, cp, load_render) != 0) continue;
-            w += @intCast(f.face.*.glyph.*.advance.x >> 6);
+            if (c.FT_Load_Char(f.cur(), cp, load_render) != 0) continue;
+            w += @intCast(f.cur().*.glyph.*.advance.x >> 6);
         }
         return w;
     }
@@ -72,8 +84,8 @@ pub const Font = struct {
         var pen = x;
         var it = codepoints(text);
         while (it.next()) |cp| {
-            if (c.FT_Load_Char(f.face, cp, load_render) != 0) continue;
-            const g = f.face.*.glyph;
+            if (c.FT_Load_Char(f.cur(), cp, load_render) != 0) continue;
+            const g = f.cur().*.glyph;
             const bm = g.*.bitmap;
             const rows: i32 = @intCast(bm.rows);
             const cols: i32 = @intCast(bm.width);
@@ -139,7 +151,7 @@ test "the built-in font has every character the tile can show" {
     // Every string the tile can show.
     for ([_][]const u8{ "0123456789:", " min", "<1 min", "no ticket", "expired", "…" }) |s| {
         var it = codepoints(s);
-        while (it.next()) |cp| try std.testing.expect(c.FT_Get_Char_Index(f.face, cp) != 0);
+        while (it.next()) |cp| try std.testing.expect(c.FT_Get_Char_Index(f.bold_face, cp) != 0 and c.FT_Get_Char_Index(f.regular_face, cp) != 0);
     }
     try std.testing.expect(f.width("Ticket") > f.width("Tic"));
     try std.testing.expect(f.ascent() > 5 and f.descent() > 0 and f.digitHeight() > 5);

@@ -169,6 +169,7 @@ pub fn render(cv: Canvas, f: *text.Font, pic: *const Picture, v: View) void {
     const m = cv.m;
     const lay = layout(m);
     @memcpy(cv.s.px, background(cv));
+    f.bold = true;
 
     // The picture, dimmed when there is nothing to show for it.
     const opacity: f32 = switch (v.sum.level) {

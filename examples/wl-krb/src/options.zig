@@ -24,6 +24,10 @@ pub const usage =
     \\      --kinit-cmd CMD    get a new ticket; reads the password on stdin, the principal is appended
     \\                         (default: kinit; the password comes from wl-krb's own window)
     \\      --destroy-cmd CMD  destroy the tickets     (default: kdestroy)
+    \\      --principal NAME   who \"Get new ticket\" asks a password for (default: the principal of the
+    \\                         ticket cache, else $USER)
+    \\      --login-cmd CMD    use this instead of wl-krb's own password window, e.g. a small terminal
+    \\                         with kinit in it; {principal} is replaced by the (quoted) principal
     \\
     \\automatic renewal (can also be switched in the menu):
     \\      --auto-renew       start with it on
@@ -63,6 +67,8 @@ pub const Options = struct {
     menu_file: bool = true,
     renew_cmd: [:0]const u8 = "kinit -R",
     kinit_cmd: [:0]const u8 = "kinit",
+    principal: ?[:0]const u8 = null,
+    login_cmd: ?[:0]const u8 = null,
     destroy_cmd: [:0]const u8 = "kdestroy",
     auto_renew: bool = false,
     renew_before_min: u32 = 30,
@@ -112,6 +118,12 @@ pub fn parse(it: anytype) Error!Options {
         } else if (try value(arg, "", "--kinit-cmd", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.kinit_cmd = v;
+        } else if (try value(arg, "", "--principal", it)) |v| {
+            if (v.len == 0 or v.len > 128) return error.InvalidValue;
+            o.principal = v;
+        } else if (try value(arg, "", "--login-cmd", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.login_cmd = v;
         } else if (try value(arg, "", "--destroy-cmd", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.destroy_cmd = v;
@@ -206,6 +218,13 @@ test "--action" {
     try std.testing.expectEqual(Action.renew, (try run(&.{ "--action", "renew" })).action.?);
     try std.testing.expectEqual(Action.auto, (try run(&.{"--action=auto"})).action.?);
     try std.testing.expectError(error.InvalidValue, run(&.{ "--action", "explode" }));
+}
+
+test "--principal and --login-cmd" {
+    const o = try run(&.{ "--principal", "bob@X.ORG", "--login-cmd=foot sh -c 'kinit {principal}'" });
+    try std.testing.expectEqualStrings("bob@X.ORG", o.principal.?);
+    try std.testing.expectEqualStrings("foot sh -c 'kinit {principal}'", o.login_cmd.?);
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--principal", "" }));
 }
 
 test "commands can be replaced" {

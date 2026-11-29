@@ -112,6 +112,34 @@ fn statusLine(t: *menufile.Text) void {
     }
 }
 
+/// `tmpl` with every "{principal}" replaced; null if it does not fit `buf`. The result is NUL-terminated.
+fn expand(buf: []u8, tmpl: []const u8, principal: []const u8) ?[:0]const u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < tmpl.len) {
+        const piece: []const u8 = if (std.mem.startsWith(u8, tmpl[i..], "{principal}")) blk: {
+            i += "{principal}".len;
+            break :blk principal;
+        } else blk: {
+            i += 1;
+            break :blk tmpl[i - 1 .. i];
+        };
+        if (n + piece.len >= buf.len) return null;
+        @memcpy(buf[n..][0..piece.len], piece);
+        n += piece.len;
+    }
+    buf[n] = 0;
+    return buf[0..n :0];
+}
+
+test "expand replaces {principal}" {
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("foot sh -c 'kinit 'a@B''", expand(&b, "foot sh -c 'kinit {principal}'", "'a@B'").?);
+    try std.testing.expectEqualStrings("no placeholder", expand(&b, "no placeholder", "x").?);
+    var tiny: [4]u8 = undefined;
+    try std.testing.expect(expand(&tiny, "{principal}", "toolong") == null);
+}
+
 /// "Get new ticket": our own password window, then kinit with the password on its stdin.
 fn getNewTicket(o: options.Options, exe: []const u8) u8 {
     const st = &menufile.en;
@@ -121,11 +149,11 @@ fn getNewTicket(o: options.Options, exe: []const u8) u8 {
     };
     defer font.close();
 
-    // The principal the window starts with: the one of the cache, else the user name.
+    // Who it is for: --principal, else the principal of the cache, else the user name.
     var snap: krb.Snapshot = undefined;
     krb.read(&snap);
     var user: [128]u8 = undefined;
-    var principal: []const u8 = snap.principal.slice();
+    var principal: []const u8 = o.principal orelse snap.principal.slice();
     if (principal.len == 0) {
         if (c.getenv("USER")) |u| {
             const s = std.mem.span(u);
@@ -138,6 +166,26 @@ fn getNewTicket(o: options.Options, exe: []const u8) u8 {
     var body: menufile.Text = .{};
     body.raw(st.new_ticket);
     body.raw(": ");
+    // --login-cmd: the user's own login, e.g. a small terminal with kinit in it.
+    if (o.login_cmd) |tmpl| {
+        var q: [512]u8 = undefined;
+        var cmd: [1536]u8 = undefined;
+        const line = expand(&cmd, tmpl, menufile.shq(&q, principal)) orelse {
+            log.err("--login-cmd is too long", .{});
+            return 1;
+        };
+        log.info("running: {s}", .{line});
+        const res = runWait(line, 0) orelse {
+            log.err("could not run the login command", .{});
+            return 1;
+        };
+        if (!res.ok) log.warn("login command ended with exit {d}{s}{s}", .{ res.code, if (res.text().len > 0) ": " else "", res.text() });
+        statusLine(&body);
+        log.info("result: {s}", .{body.slice()});
+        notify(body.slice(), false);
+        poke(exe, c.SIGUSR1, "read the tickets again");
+        return if (res.ok) 0 else 1;
+    }
     const outcome = prompt.run(&font, o.kinit_cmd, principal) catch |err| {
         log.err("cannot open the password window: {t}", .{err});
         body.raw(st.notify_failed);
