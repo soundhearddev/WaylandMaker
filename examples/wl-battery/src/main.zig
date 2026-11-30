@@ -22,7 +22,10 @@ const c = @cImport({
 
 test {
     _ = @import("battery.zig");
+    _ = @import("draw.zig");
     _ = @import("face.zig");
+    _ = @import("icon.zig");
+    _ = @import("text.zig");
     _ = @import("options.zig");
     _ = @import("scale.zig");
     _ = @import("uevent.zig");
@@ -71,14 +74,21 @@ const State = struct {
     /// Read again now (click).
     force: bool = false,
     bat: battery.Info = .{},
+    alloc: std.mem.Allocator = undefined,
+    /// Font and the built-in pictures (set up in main).
+    assets: face.Assets = undefined,
+    /// What the text field says (a click flips it) and where the charge turns amber / red.
+    page: face.Page = .time,
+    warn: u8 = 20,
+    crit: u8 = 10,
 
     running: bool = true,
     /// The first xdg_surface.configure has arrived: only now may we attach.
     configured: bool = false,
     /// Something other than the battery changed what must be shown.
     dirty: bool = true,
-    /// What the last committed frame showed.
-    shown: ?battery.Info = null,
+    /// What the last committed frame showed (the visible strings, not the raw readings).
+    shown: ?face.Key = null,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -95,11 +105,23 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
+    const gpa = init.gpa;
+
     var state: State = .{
         .reader = .{ .wanted = opts.battery },
         .verbose = opts.verbose,
         .interval_ms = @as(i64, opts.interval) * 1000,
+        .alloc = gpa,
+        .page = opts.page,
+        .warn = opts.warn,
+        .crit = opts.crit,
     };
+    state.assets = face.Assets.open() catch |err| {
+        std.log.err("cannot set up the built-in font: {t}", .{err});
+        return err;
+    };
+    defer state.assets.deinit(gpa);
+    state.assets.loadPictures(gpa) catch |err| std.log.warn("data/battery.png or data/charging.png is not a usable PNG: {t} (no picture)", .{err});
 
     // No compositor needed: draw one frame to a file. Handy for a preview
     // and for the screenshot in the README.
@@ -107,15 +129,14 @@ pub fn main(init: std.process.Init) !void {
         var px: face.Pixels = undefined;
         var reader: sysfs.Reader = .{ .wanted = opts.battery };
         const cv = face.Canvas.init(&px, opts.size);
-        face.render(cv, reader.read());
-        writePpm(path, cv.px, @intCast(cv.m.side)) catch |err| {
+        state.assets.prepare(gpa, cv.m);
+        face.render(cv, &state.assets, .{ .info = reader.read(), .page = opts.page, .warn = opts.warn, .crit = opts.crit });
+        writePpm(path, cv.s.px, @intCast(cv.m.side)) catch |err| {
             std.debug.print("wl-battery: cannot write {s}: {t}\n", .{ path, err });
             std.process.exit(1);
         };
         return;
     }
-
-    const gpa = init.gpa;
 
     const display = wl.Display.connect(null) catch |err| {
         std.log.err("cannot connect to a Wayland compositor: {t}", .{err});
@@ -258,9 +279,13 @@ fn redrawIfNeeded(state: *State) void {
         state.next_read = t + (if (state.bat.present) state.interval_ms else idle_ms);
         state.force = false;
     }
+    // Draw only when something visible changed: the key holds the exact strings
+    // and colours, so power that wobbles inside one displayed digit costs nothing.
+    const view: face.View = .{ .info = state.bat, .page = state.page, .warn = state.warn, .crit = state.crit };
+    const k = face.key(view);
     if (!state.dirty) {
         if (state.shown) |s| {
-            if (std.meta.eql(s, state.bat)) return;
+            if (std.meta.eql(s, k)) return;
         }
     }
 
@@ -275,13 +300,15 @@ fn redrawIfNeeded(state: *State) void {
     // Drawn straight into the buffer at the real side of the tile: the face
     // is laid out for that size, nothing is stretched afterwards.
     const side: usize = @intCast(state.side);
-    face.render(face.Canvas.init(state.pixels[idx * side * side ..][0 .. side * side], state.side), state.bat);
+    const cv = face.Canvas.init(state.pixels[idx * side * side ..][0 .. side * side], state.side);
+    state.assets.prepare(state.alloc, cv.m);
+    face.render(cv, &state.assets, view);
 
     state.surface.attach(state.bufs[idx].buffer, 0, 0);
     state.surface.damageBuffer(0, 0, state.side, state.side);
     state.surface.commit();
     state.bufs[idx].busy = true;
-    state.shown = state.bat;
+    state.shown = k;
     state.dirty = false;
     if (state.verbose) {
         const b = state.bat;
@@ -488,6 +515,7 @@ fn pointerListener(_: *wl.Pointer, event: wl.Pointer.Event, state: *State) void 
         .button => |b| {
             if (b.state == .pressed and b.button == btn_left) {
                 state.force = true;
+                state.page = state.page.next();
             }
         },
         else => {},

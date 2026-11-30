@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 
 const std = @import("std");
+const face = @import("face.zig");
 const scale = @import("scale.zig");
 
 pub const usage =
@@ -9,20 +10,24 @@ pub const usage =
     \\A battery monitor for the dock of wmaker-wl (a DockApp): drawn at the
     \\dock's tile size (`dock_size`), pixel for pixel, not stretched. It sets its
     \\app_id to "dockapp:<name>"; wmaker-wl docks it by itself, no entry or config
-    \\needed. Shows status, AC, power, time left, percent, voltage and health.
+    \\needed. Shows the charge, time left, power, voltage and health.
     \\
     \\options:
     \\  -n, --name NAME      app_id suffix; keep it equal to the program name (default: wl-battery)
     \\  -b, --battery NAME   power supply to show, e.g. BAT1 (default: the first battery)
     \\  -i, --interval SEC   read the battery at least every SEC seconds, 1..3600 (default: 5);
     \\                       plug/unplug and charge changes arrive as kernel events at once
+    \\  -w, --warn PCT      charge turns amber at or below PCT percent, 0..100 (default: 20)
+    \\  -c, --crit PCT      charge turns red at or below PCT percent, at most --warn (default: 10)
     \\  -v, --verbose        print every redraw to stderr (to see what it does)
     \\      --snapshot FILE  draw one frame into FILE (PPM image) and exit; no
     \\                       Wayland connection needed
     \\      --size PX        with --snapshot: draw the picture at PX x PX (16..256, default 64)
+    \\      --page NAME      with --snapshot: time, voltage or health (default: time)
     \\  -h, --help           show this text
     \\
-    \\A click on the tile reads the battery again right away.
+    \\A left click on the tile reads the battery again and flips the text field:
+    \\time left and power, voltage, health (full charge against design capacity).
     \\
 ;
 
@@ -34,6 +39,10 @@ pub const Options = struct {
     snapshot: ?[:0]const u8 = null,
     /// With --snapshot: the picture is drawn at this many pixels a side.
     size: u16 = 64,
+    /// With --snapshot: the field's page.
+    page: face.Page = .time,
+    warn: u8 = 20,
+    crit: u8 = 10,
 };
 
 pub const Error = error{
@@ -53,6 +62,7 @@ pub const max_battery = 64;
 /// arguments, which live as long as the process.
 pub fn parse(it: anytype) Error!Options {
     var o: Options = .{};
+    var crit_set = false;
     while (it.next()) |arg| {
         if (eql(arg, "-h") or eql(arg, "--help")) return error.HelpRequested;
 
@@ -68,6 +78,15 @@ pub fn parse(it: anytype) Error!Options {
             const n = std.fmt.parseInt(u32, v, 10) catch return error.InvalidValue;
             if (n < 1 or n > 3600) return error.InvalidValue;
             o.interval = n;
+        } else if (try value(arg, "-w", "--warn", it)) |v| {
+            o.warn = std.fmt.parseInt(u8, v, 10) catch return error.InvalidValue;
+            if (o.warn > 100) return error.InvalidValue;
+        } else if (try value(arg, "-c", "--crit", it)) |v| {
+            o.crit = std.fmt.parseInt(u8, v, 10) catch return error.InvalidValue;
+            if (o.crit > 100) return error.InvalidValue;
+            crit_set = true;
+        } else if (try value(arg, "", "--page", it)) |v| {
+            o.page = std.meta.stringToEnum(face.Page, v) orelse return error.InvalidValue;
         } else if (try value(arg, "", "--size", it)) |v| {
             const n = std.fmt.parseInt(u16, v, 10) catch return error.InvalidValue;
             if (n < scale.min_side or n > scale.max_side) return error.InvalidValue;
@@ -79,6 +98,9 @@ pub fn parse(it: anytype) Error!Options {
             return error.UnknownOption;
         }
     }
+    // A low --warn alone pulls the default --crit down with it.
+    if (!crit_set) o.crit = @min(o.crit, o.warn);
+    if (o.crit > o.warn) return error.InvalidValue;
     return o;
 }
 
@@ -206,4 +228,20 @@ test "--size: default 64, 16..256" {
     try std.testing.expectError(error.InvalidValue, run(&.{ "--size", "300" }));
     try std.testing.expectError(error.InvalidValue, run(&.{"--size=x"}));
     try std.testing.expectError(error.MissingValue, run(&.{"--size"}));
+}
+
+test "--warn, --crit and --page" {
+    const d = try run(&.{});
+    try std.testing.expectEqual(@as(u8, 20), d.warn);
+    try std.testing.expectEqual(@as(u8, 10), d.crit);
+    try std.testing.expectEqual(face.Page.time, d.page);
+    const o = try run(&.{ "-w", "30", "--crit=5", "--page", "health" });
+    try std.testing.expectEqual(@as(u8, 30), o.warn);
+    try std.testing.expectEqual(@as(u8, 5), o.crit);
+    try std.testing.expectEqual(face.Page.health, o.page);
+    try std.testing.expectError(error.InvalidValue, run(&.{ "-w", "101" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "-w", "5", "-c", "6" })); // crit above warn
+    try std.testing.expectEqual(@as(u8, 5), (try run(&.{ "-w", "5" })).crit);
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--page", "nope" }));
+    try std.testing.expectError(error.MissingValue, run(&.{"-c"}));
 }

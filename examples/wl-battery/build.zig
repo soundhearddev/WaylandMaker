@@ -33,8 +33,17 @@ pub fn build(b: *std.Build) void {
         .single_threaded = true,
         .strip = optimize != .Debug,
     });
+    // glibc's fortified poll() is an inline function translate-c cannot handle in release modes.
+    exe_module.addCMacro("_FORTIFY_SOURCE", "0");
     exe_module.addImport("wayland", wayland_module);
     exe_module.linkSystemLibrary("wayland-client", .{});
+    exe_module.linkSystemLibrary("freetype2", .{}); // the tile's text
+    exe_module.linkSystemLibrary("libpng", .{}); // decodes the tile pictures
+    // Built in, nothing to find at run time: the pictures (replace data/battery.png and
+    // data/charging.png and rebuild) and the font (Ubuntu Bold, see data/FONT-LICENSE.txt).
+    exe_module.addAnonymousImport("battery_png", .{ .root_source_file = b.path("data/battery.png") });
+    exe_module.addAnonymousImport("charging_png", .{ .root_source_file = b.path("data/charging.png") });
+    exe_module.addAnonymousImport("font_ttf", .{ .root_source_file = b.path("data/font.ttf") });
 
     const exe = b.addExecutable(.{
         .name = "wl-battery",
@@ -43,10 +52,10 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
-    // The .desktop file names the icon `wl-battery`: put a NeXTSTEP-style icon of that name
-    // (PNG or XPM) into data/ and install it here to give the tile a picture while
-    // the DockApp is not running.
+    // The .desktop file names the icon `wl-battery`: the tile shows data/battery.png
+    // while the DockApp is not running.
     b.installFile("data/wl-battery.desktop", "share/applications/wl-battery.desktop");
+    b.installFile("data/battery.png", "share/icons/hicolor/64x64/apps/wl-battery.png");
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
