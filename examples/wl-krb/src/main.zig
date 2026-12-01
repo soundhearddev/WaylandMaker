@@ -342,12 +342,18 @@ fn snapshot(state: *State) !void {
 }
 
 fn snapshotPrompt(state: *State, path: [:0]const u8) !void {
-    var px: [prompt.win_w * prompt.win_h]u32 = undefined;
+    const lay = prompt.layout(&state.font);
+    const px = try state.alloc.alloc(u32, @intCast(lay.w * lay.h));
+    defer state.alloc.free(px);
     var form: prompt.Form = .{ .principal = "alice@EXAMPLE.ORG" };
-    form.password.insert("hunter2hunter2");
-    if (std.mem.eql(u8, state.opts.name, "error")) form.setMessage("kinit: Preauthentication failed");
-    prompt.render(draw.Surface.init(&px, prompt.win_w, prompt.win_h), &state.font, &form);
-    writePpm(path, &px, prompt.win_w, prompt.win_h) catch |err| {
+    form.push("$ kinit alice@EXAMPLE.ORG");
+    if (std.mem.eql(u8, state.opts.name, "error")) {
+        form.push("Password for alice@EXAMPLE.ORG: ");
+        form.push("kinit: Preauthentication failed");
+    }
+    form.password.insert("hunter2");
+    prompt.render(draw.Surface.init(px, lay.w, lay.h), &state.font, &form);
+    writePpm(path, px, lay.w, lay.h) catch |err| {
         std.debug.print("wl-krb: cannot write {s}: {t}\n", .{ path, err });
         std.process.exit(1);
     };

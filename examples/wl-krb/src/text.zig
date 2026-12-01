@@ -9,16 +9,17 @@ const c = @cImport({
 });
 
 const bold_data = @embedFile("font_ttf");
-const regular_data = @embedFile("font_regular_ttf");
+const mono_data = @embedFile("font_mono_ttf");
 
 const load_render: i32 = 1 << 2; // FT_LOAD_RENDER
 
 pub const Font = struct {
     lib: c.FT_Library = null,
     bold_face: c.FT_Face = null,
-    regular_face: c.FT_Face = null,
-    /// Which of the two the next measuring / drawing uses.
-    bold: bool = true,
+    mono_face: c.FT_Face = null,
+    /// Which of the two the next measuring / drawing uses: the monospace font
+    /// (password window) or the bold sans font (tile).
+    mono: bool = false,
     size: i32 = 0,
 
     pub const Error = error{FreeType};
@@ -29,12 +30,12 @@ pub const Font = struct {
         errdefer _ = c.FT_Done_FreeType(f.lib);
         if (c.FT_New_Memory_Face(f.lib, bold_data.ptr, @intCast(bold_data.len), 0, &f.bold_face) != 0) return error.FreeType;
         errdefer _ = c.FT_Done_Face(f.bold_face);
-        if (c.FT_New_Memory_Face(f.lib, regular_data.ptr, @intCast(regular_data.len), 0, &f.regular_face) != 0) return error.FreeType;
+        if (c.FT_New_Memory_Face(f.lib, mono_data.ptr, @intCast(mono_data.len), 0, &f.mono_face) != 0) return error.FreeType;
         return f;
     }
 
     pub fn close(f: *Font) void {
-        if (f.regular_face != null) _ = c.FT_Done_Face(f.regular_face);
+        if (f.mono_face != null) _ = c.FT_Done_Face(f.mono_face);
         if (f.bold_face != null) _ = c.FT_Done_Face(f.bold_face);
         if (f.lib != null) _ = c.FT_Done_FreeType(f.lib);
         f.* = .{};
@@ -45,12 +46,12 @@ pub const Font = struct {
         const n: i32 = @max(px, 5);
         if (n == f.size) return;
         _ = c.FT_Set_Pixel_Sizes(f.bold_face, 0, @intCast(n));
-        _ = c.FT_Set_Pixel_Sizes(f.regular_face, 0, @intCast(n));
+        _ = c.FT_Set_Pixel_Sizes(f.mono_face, 0, @intCast(n));
         f.size = n;
     }
 
     fn cur(f: *const Font) c.FT_Face {
-        return if (f.bold) f.bold_face else f.regular_face;
+        return if (f.mono) f.mono_face else f.bold_face;
     }
 
     /// Distance from the baseline up to the top of a line, in px.
@@ -151,7 +152,7 @@ test "the built-in font has every character the tile can show" {
     // Every string the tile can show.
     for ([_][]const u8{ "0123456789:", " min", "<1 min", "no ticket", "expired", "…" }) |s| {
         var it = codepoints(s);
-        while (it.next()) |cp| try std.testing.expect(c.FT_Get_Char_Index(f.bold_face, cp) != 0 and c.FT_Get_Char_Index(f.regular_face, cp) != 0);
+        while (it.next()) |cp| try std.testing.expect(c.FT_Get_Char_Index(f.bold_face, cp) != 0 and c.FT_Get_Char_Index(f.mono_face, cp) != 0);
     }
     try std.testing.expect(f.width("Ticket") > f.width("Tic"));
     try std.testing.expect(f.ascent() > 5 and f.descent() > 0 and f.digitHeight() > 5);

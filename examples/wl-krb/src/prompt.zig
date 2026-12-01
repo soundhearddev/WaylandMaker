@@ -60,27 +60,49 @@ pub const Field = struct {
     }
 };
 
+/// The terminal's lines so far (the live prompt line is not in here).
+pub const max_hist = 12;
+const hist_cap = 160;
+
 pub const Form = struct {
     /// Who the password is for ("" = kinit's default principal).
     principal: []const u8 = "",
     password: Field = .{},
-    /// What replaces the prompt line: an error, "Asking the KDC ...".
-    message: [160]u8 = undefined,
-    message_len: usize = 0,
-    /// kinit is running: the form is locked.
+    hist: [max_hist][hist_cap]u8 = undefined,
+    hist_len: [max_hist]u8 = @splat(0),
+    hist_n: usize = 0,
+    /// kinit is running: no prompt, no typing.
     busy: bool = false,
 
-    pub fn setMessage(f: *Form, s: []const u8) void {
-        const n = @min(s.len, f.message.len);
-        @memcpy(f.message[0..n], s[0..n]);
-        f.message_len = n;
+    /// Add a finished line (the oldest one drops out when it is full).
+    pub fn push(f: *Form, s: []const u8) void {
+        if (f.hist_n == max_hist) {
+            for (1..max_hist) |i| {
+                f.hist[i - 1] = f.hist[i];
+                f.hist_len[i - 1] = f.hist_len[i];
+            }
+            f.hist_n -= 1;
+        }
+        const n = @min(s.len, hist_cap);
+        @memcpy(f.hist[f.hist_n][0..n], s[0..n]);
+        f.hist_len[f.hist_n] = @intCast(n);
+        f.hist_n += 1;
     }
 
-    /// The line above the field.
-    pub fn line(f: *const Form, buf: []u8) []const u8 {
-        if (f.message_len > 0) return f.message[0..f.message_len];
-        if (f.principal.len == 0) return "Password:";
-        return std.fmt.bufPrint(buf, "Password for {s}:", .{f.principal}) catch "Password:";
+    pub fn line(f: *const Form, i: usize) []const u8 {
+        return f.hist[i][0..f.hist_len[i]];
+    }
+
+    /// "Password for alice@EXAMPLE.ORG: "
+    pub fn prompt(f: *const Form, buf: []u8) []const u8 {
+        if (f.principal.len == 0) return "Password: ";
+        return std.fmt.bufPrint(buf, "Password for {s}: ", .{f.principal}) catch "Password: ";
+    }
+
+    /// The command line a real terminal would show.
+    pub fn command(f: *const Form, buf: []u8) []const u8 {
+        if (f.principal.len == 0) return "$ kinit";
+        return std.fmt.bufPrint(buf, "$ kinit {s}", .{f.principal}) catch "$ kinit";
     }
 };
 
@@ -111,56 +133,117 @@ pub fn handleKey(f: *Form, sym: u32, typed: []const u8) Outcome {
 }
 
 // ----------------------------------------------------------------------------
-// Look: a strict Window Maker / NeXT panel, nothing else
+// Look: a dark screen in a grey NeXT bezel
 // ----------------------------------------------------------------------------
 
-pub const win_w = 340;
-pub const win_h = 68;
-const margin = 12;
-const field_y = 32;
-const field_h = 24;
+pub const cols = 46;
+pub const rows = 3;
+const bezel = 7; // grey frame around the screen
+const pad = 6; // dark space around the text
 
-const col_bg: u32 = 0xffaeaeae;
+pub const Layout = struct {
+    w: i32,
+    h: i32,
+    /// One character cell.
+    cw: i32,
+    rh: i32,
+    ascent: i32,
+};
+
+/// The window size follows the monospace font (cols x rows cells).
+pub fn layout(f: *text.Font) Layout {
+    f.mono = true;
+    f.setSize(13);
+    const cw = @max(f.width("M"), 1);
+    const rh = f.ascent() + f.descent() + 2;
+    return .{
+        .cw = cw,
+        .rh = rh,
+        .ascent = f.ascent(),
+        .w = 2 * (bezel + pad) + cols * cw,
+        .h = 2 * (bezel + pad) + rows * rh,
+    };
+}
+
+const col_bezel: u32 = 0xffaeaeae;
 const col_light: u32 = 0xffffffff;
 const col_dark: u32 = 0xff555555;
-const col_black: u32 = 0xff000000;
-const col_field: u32 = 0xffffffff;
+const col_screen: u32 = 0xff141414;
+const col_text: u32 = 0xffdcdcdc;
+const col_dim: u32 = 0xff8a8a8a;
+const col_cursor: u32 = 0xffdcdcdc;
+
+/// `s` cut to `max` characters, with an ellipsis if it was longer.
+fn cutCols(buf: []u8, s: []const u8, max: usize) []const u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (n += 1) {
+        const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        if (n == max) break;
+        i += @min(l, s.len - i);
+    }
+    if (i >= s.len) return s;
+    // Too long: keep max-1 characters and the ellipsis.
+    var keep: usize = 0;
+    var k: usize = 0;
+    while (k < max - 1 and keep < s.len) : (k += 1) keep += @min(std.unicode.utf8ByteSequenceLength(s[keep]) catch 1, s.len - keep);
+    const ell = "…";
+    if (keep + ell.len > buf.len) return s[0..keep];
+    @memcpy(buf[0..keep], s[0..keep]);
+    @memcpy(buf[keep..][0..ell.len], ell);
+    return buf[0 .. keep + ell.len];
+}
 
 pub fn render(s: draw.Surface, f: *text.Font, form: *const Form) void {
-    f.bold = false;
-    f.setSize(13);
-    draw.fillRect(s, 0, 0, s.w, s.h, col_bg);
+    const lay = layout(f);
+    draw.fillRect(s, 0, 0, s.w, s.h, col_bezel);
     draw.bevelThick(s, 0, 0, s.w, s.h, 2, col_light, col_dark);
 
-    // The line above the field, cut to the window width.
-    var lb: [220]u8 = undefined;
-    var m: []const u8 = form.line(&lb);
-    const room = win_w - 2 * margin;
-    const base = margin + f.ascent();
-    if (f.width(m) <= room) {
-        _ = f.draw(s, margin, base, m, col_black);
-    } else {
-        while (m.len > 0 and f.width(m) + f.width("...") > room) m = m[0 .. m.len - 1];
-        const w = f.draw(s, margin, base, m, col_black);
-        _ = f.draw(s, margin + w, base, "...", col_black);
-    }
+    // The screen: dark, set into the bezel.
+    const sx = bezel;
+    const sy = bezel;
+    const sw = s.w - 2 * bezel;
+    const sh = s.h - 2 * bezel;
+    draw.fillRect(s, sx, sy, sw, sh, col_screen);
+    draw.bevelThick(s, sx - 2, sy - 2, sw + 4, sh + 4, 2, col_dark, col_light);
 
-    // The field: a recessed white box; one asterisk per character, the last ones if too many.
-    const fx: i32 = margin;
-    const fw: i32 = win_w - 2 * margin;
-    draw.fillRect(s, fx, field_y, fw, field_h, col_field);
-    draw.bevelThick(s, fx - 2, field_y - 2, fw + 4, field_h + 4, 2, col_dark, col_light);
-    const star = f.width("*");
-    const step = @max(star + 2, 1);
-    const fit: usize = @intCast(@max(@divFloor(fw - 12, step), 1));
-    const shown = @min(form.password.chars(), fit);
-    const text_base = field_y + @divFloor(field_h + f.digitHeight(), 2) + 2;
-    var x: i32 = fx + 6;
-    for (0..shown) |_| {
-        _ = f.draw(s, x, text_base, "*", col_black);
-        x += step;
+    // All lines: the history, then the live prompt line (with one * per typed character).
+    var pb: [200]u8 = undefined;
+    var live: [200 + 128]u8 = undefined;
+    var n_live: usize = 0;
+    if (!form.busy) {
+        const pr = form.prompt(&pb);
+        @memcpy(live[0..pr.len], pr);
+        n_live = pr.len;
+        const stars = @min(form.password.chars(), live.len - n_live);
+        @memset(live[n_live..][0..stars], '*');
+        n_live += stars;
     }
-    if (!form.busy) draw.fillRect(s, x + 1, field_y + 4, 1, field_h - 8, col_black);
+    const total = form.hist_n + @as(usize, if (form.busy) 0 else 1);
+    const first = if (total > rows) total - rows else 0;
+
+    const x0 = sx + pad;
+    const y0 = sy + pad;
+    var cut: [4 * 200]u8 = undefined;
+    var row: i32 = 0;
+    var i = first;
+    while (i < total) : (i += 1) {
+        const is_live = i == form.hist_n;
+        const str: []const u8 = if (is_live) live[0..n_live] else form.line(i);
+        const shown = cutCols(&cut, str, cols);
+        const color = if (std.mem.startsWith(u8, shown, "$ ")) col_dim else col_text;
+        _ = f.draw(s, x0, y0 + row * lay.rh + lay.ascent + 1, shown, color);
+        if (is_live) {
+            // The block cursor after the last character.
+            var chars: i32 = 0;
+            for (shown) |b| {
+                if ((b & 0xc0) != 0x80) chars += 1;
+            }
+            const cx = x0 + @min(chars, cols - 1) * lay.cw;
+            draw.fillRect(s, cx, y0 + row * lay.rh + 1, lay.cw, lay.rh - 1, col_cursor);
+        }
+        row += 1;
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -184,6 +267,7 @@ const State = struct {
     form: Form = .{},
     kinit_cmd: []const u8,
     font: *text.Font,
+    lay: Layout = undefined,
 
     shm: ?*wl.Shm = null,
     compositor: ?*wl.Compositor = null,
@@ -214,6 +298,9 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
     // A command that ends at once must not kill us with SIGPIPE when we hand it the password.
     _ = c.signal(c.SIGPIPE, c.SIG_IGN);
     st.form.principal = principal;
+    st.lay = layout(font);
+    var cb: [200]u8 = undefined;
+    st.form.push(st.form.command(&cb));
 
     const display = wl.Display.connect(null) catch {
         log.err("password window: cannot connect to the compositor (is $WAYLAND_DISPLAY set?)", .{});
@@ -244,10 +331,11 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
     const toplevel = xdg_surface.getToplevel() catch return error.Failed;
     defer toplevel.destroy();
     toplevel.setListener(*State, toplevelListener, &st);
-    toplevel.setTitle("Kerberos");
+    var title: [160:0]u8 = undefined;
+    toplevel.setTitle(std.fmt.bufPrintZ(&title, "kinit {s}", .{principal}) catch "kinit");
     toplevel.setAppId("wl-krb-password");
-    toplevel.setMinSize(win_w, win_h);
-    toplevel.setMaxSize(win_w, win_h);
+    toplevel.setMinSize(st.lay.w, st.lay.h);
+    toplevel.setMaxSize(st.lay.w, st.lay.h);
     surface.commit();
     defer st.pair.free();
     defer if (st.job.running()) st.job.abandon();
@@ -284,15 +372,15 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
 }
 
 fn drawWindow(st: *State, shm: *wl.Shm) void {
-    st.pair.ensure(shm, win_w, win_h) catch |err| {
+    st.pair.ensure(shm, st.lay.w, st.lay.h) catch |err| {
         log.err("password window: cannot make buffers: {t}", .{err});
         st.done = true;
         return;
     };
     const idx = st.pair.acquire() orelse return;
-    render(draw.Surface.init(st.pair.pixelsOf(idx), win_w, win_h), st.font, &st.form);
+    render(draw.Surface.init(st.pair.pixelsOf(idx), st.lay.w, st.lay.h), st.font, &st.form);
     st.surface.attach(st.pair.bufs[idx].buffer, 0, 0);
-    st.surface.damageBuffer(0, 0, win_w, win_h);
+    st.surface.damageBuffer(0, 0, st.lay.w, st.lay.h);
     st.surface.commit();
     st.pair.bufs[idx].busy = true;
     st.dirty = false;
@@ -309,7 +397,7 @@ fn submit(st: *State) void {
     else
         std.fmt.bufPrintZ(&cmd, "{s}", .{st.kinit_cmd});
     const cmdz = line catch {
-        f.setMessage("The command is too long.");
+        f.push("wl-krb: the command is too long");
         st.dirty = true;
         return;
     };
@@ -321,12 +409,14 @@ fn submit(st: *State) void {
     const started = st.job.startInput(cmdz, input[0 .. f.password.len + 1]);
     std.crypto.secureZero(u8, &input);
     f.password.wipe();
+    // Like a terminal after Enter: the prompt line stays (nothing echoed), then kinit's output.
+    var pb: [200]u8 = undefined;
+    f.push(f.prompt(&pb));
     if (!started) {
-        f.setMessage("Cannot start the command.");
+        f.push("wl-krb: cannot start the command");
         log.err("password window: cannot start '{s}'", .{cmdz});
     } else {
         f.busy = true;
-        f.setMessage("Asking the KDC ...");
     }
     st.dirty = true;
 }
@@ -344,7 +434,7 @@ fn finishJob(st: *State) void {
     }
     log.warn("kinit failed (exit {d}){s}{s}", .{ res.code, if (res.text().len > 0) ": " else "", res.text() });
     var msg: [160]u8 = undefined;
-    f.setMessage(if (res.text().len > 0) res.text() else std.fmt.bufPrint(&msg, "kinit failed (exit {d})", .{res.code}) catch "kinit failed");
+    f.push(if (res.text().len > 0) res.text() else std.fmt.bufPrint(&msg, "kinit: failed (exit {d})", .{res.code}) catch "kinit: failed");
 }
 
 // ----------------------------------------------------------------------------
@@ -444,11 +534,7 @@ fn keyboardListener(_: *wl.Keyboard, event: wl.Keyboard.Event, st: *State) void 
             const typed = keyText(s, k.key, &buf);
             switch (handleKey(&st.form, sym, typed)) {
                 .none => {},
-                .redraw => {
-                    // Typing after an error: the prompt line comes back.
-                    if (st.form.message_len > 0 and !st.form.busy) st.form.message_len = 0;
-                    st.dirty = true;
-                },
+                .redraw => st.dirty = true,
                 .submit => submit(st),
                 .cancel => {
                     st.result = .cancelled;
@@ -504,30 +590,52 @@ test "handleKey: typing, Backspace, Return, Escape, control characters" {
     try std.testing.expectEqual(Outcome.cancel, handleKey(&f, sym_escape, "\x1b"));
 }
 
-test "Form.line: prompt, no principal, message replaces it" {
-    var b: [220]u8 = undefined;
+test "Form: command line, prompt, history scrolls" {
+    var b: [200]u8 = undefined;
     var f: Form = .{ .principal = "alice@EXAMPLE.ORG" };
-    try std.testing.expectEqualStrings("Password for alice@EXAMPLE.ORG:", f.line(&b));
+    try std.testing.expectEqualStrings("$ kinit alice@EXAMPLE.ORG", f.command(&b));
+    try std.testing.expectEqualStrings("Password for alice@EXAMPLE.ORG: ", f.prompt(&b));
     f.principal = "";
-    try std.testing.expectEqualStrings("Password:", f.line(&b));
-    f.setMessage("kinit: Preauthentication failed");
-    try std.testing.expectEqualStrings("kinit: Preauthentication failed", f.line(&b));
+    try std.testing.expectEqualStrings("$ kinit", f.command(&b));
+    try std.testing.expectEqualStrings("Password: ", f.prompt(&b));
+    for (0..max_hist + 3) |i| {
+        var l: [16]u8 = undefined;
+        f.push(std.fmt.bufPrint(&l, "line {d}", .{i}) catch unreachable);
+    }
+    try std.testing.expectEqual(@as(usize, max_hist), f.hist_n);
+    try std.testing.expectEqualStrings("line 3", f.line(0)); // the oldest three dropped out
+    try std.testing.expectEqualStrings("line 14", f.line(max_hist - 1));
 }
 
-test "render: opaque; long principal, long message and long password do not overflow" {
+test "cutCols: ellipsis only when too long, UTF-8 safe" {
+    var b: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("short", cutCols(&b, "short", 10));
+    try std.testing.expectEqualStrings("exactly10!", cutCols(&b, "exactly10!", 10));
+    try std.testing.expectEqualStrings("123456789…", cutCols(&b, "1234567890123", 10));
+    try std.testing.expectEqualStrings("ääää…", cutCols(&b, "ääääääää", 5));
+}
+
+test "layout and render: opaque, dark screen in a bezel, long lines and passwords do not overflow" {
     var font = try text.Font.open();
     defer font.close();
-    var px: [win_w * win_h]u32 = undefined;
-    const s = draw.Surface.init(&px, win_w, win_h);
+    const lay = layout(&font);
+    try std.testing.expect(lay.w > 300 and lay.w < 500 and lay.h > 60 and lay.h < 140);
+    const px = try std.testing.allocator.alloc(u32, @intCast(lay.w * lay.h));
+    defer std.testing.allocator.free(px);
+    const s = draw.Surface.init(px, lay.w, lay.h);
+
     var f: Form = .{ .principal = "a-very-long-principal-name-that-will-not-fit-into-the-window@EXAMPLE.ORG" };
+    var cmdb: [200]u8 = undefined;
+    f.push(f.command(&cmdb));
     f.password.insert("0123456789012345678901234567890123456789012345678901234567890123456789");
     render(s, &font, &f);
     for (px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
-    f.setMessage("kinit: Preauthentication failed while getting initial credentials, please try again later");
+    f.push("kinit: Preauthentication failed while getting initial credentials, try again later");
+    f.busy = true;
     render(s, &font, &f);
-    // The field is white inside, with the frame around it.
-    try std.testing.expectEqual(col_field, s.get(win_w - margin - 3, field_y + 2));
-    try std.testing.expectEqual(col_dark, s.get(margin - 2, field_y + 5));
+    // The bezel is grey, the screen dark.
+    try std.testing.expectEqual(col_bezel, s.get(bezel - 4, @divFloor(lay.h, 2)));
+    try std.testing.expectEqual(col_screen, s.get(lay.w - bezel - 2, lay.h - bezel - 2));
 }
 
 test "xkbcommon: the layout decides what a key types" {

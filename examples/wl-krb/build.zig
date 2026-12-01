@@ -44,7 +44,7 @@ pub fn build(b: *std.Build) void {
     // rebuild) and the font (data/font.ttf, Liberation Sans Bold cut down; see data/FONT-LICENSE.txt).
     exe_module.addAnonymousImport("icon_png", .{ .root_source_file = b.path("data/icon.png") });
     exe_module.addAnonymousImport("font_ttf", .{ .root_source_file = b.path("data/font.ttf") });
-    exe_module.addAnonymousImport("font_regular_ttf", .{ .root_source_file = b.path("data/font-regular.ttf") });
+    exe_module.addAnonymousImport("font_mono_ttf", .{ .root_source_file = b.path("data/font-mono.ttf") });
 
     const exe = b.addExecutable(.{
         .name = "wl-krb",
