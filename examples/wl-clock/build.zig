@@ -38,8 +38,15 @@ pub fn build(b: *std.Build) void {
         .single_threaded = true,
         .strip = optimize != .Debug,
     });
+    // glibc's fortified poll() is an inline function translate-c cannot handle in release modes.
+    exe_module.addCMacro("_FORTIFY_SOURCE", "0");
     exe_module.addImport("wayland", wayland_module);
     exe_module.linkSystemLibrary("wayland-client", .{});
+    exe_module.linkSystemLibrary("freetype2", .{}); // the face's text
+    // Built in, nothing to find at run time: the font (data/font.ttf and
+    // data/font-regular.ttf, Ubuntu Bold / Regular, the same files as wl-krb).
+    exe_module.addAnonymousImport("font_ttf", .{ .root_source_file = b.path("data/font.ttf") });
+    exe_module.addAnonymousImport("font_regular_ttf", .{ .root_source_file = b.path("data/font-regular.ttf") });
 
     const exe = b.addExecutable(.{
         .name = "wl-clock",

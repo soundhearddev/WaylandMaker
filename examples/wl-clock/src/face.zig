@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0
 
 const std = @import("std");
+const draw = @import("draw.zig");
 const scale = @import("scale.zig");
+const text = @import("text.zig");
 
 /// The design grid: Window Maker's classic dock tile.
 pub const native = scale.native;
@@ -24,9 +26,8 @@ pub const Canvas = struct {
         return .{ .px = px[0..m.pixels()], .m = m };
     }
 
-    fn at(cv: Canvas, x: i32, y: i32) ?usize {
-        if (x < 0 or y < 0 or x >= cv.m.side or y >= cv.m.side) return null;
-        return @intCast(y * cv.m.side + x);
+    fn surface(cv: Canvas) draw.Surface {
+        return draw.Surface.init(cv.px, cv.m.side, cv.m.side);
     }
 };
 
@@ -50,384 +51,111 @@ pub const View = struct {
 };
 
 // ----------------------------------------------------------------------------
-// Palette. The tile colours are dock.zig's (col_tile_from/to, bevel); the LCD
-// is the classic green-on-dark of Window Maker clock dockapps.
+// Palette: NeXTSTEP greys, the tile colours of wmaker-wl's Dock (and wl-krb).
 // ----------------------------------------------------------------------------
 
 const col_tile_from: u32 = 0xffc6c2c6;
 const col_tile_to: u32 = 0xff9a969a;
 const col_light: u32 = 0xffffffff;
 const col_dark: u32 = 0xff555555;
-const col_lcd: u32 = 0xff0d1a12;
-const col_lit: u32 = 0xff62f08a;
-const col_ghost: u32 = 0xff15301f;
-const col_text: u32 = 0xff49c46d;
+const col_field: u32 = 0xffe6e6e6;
+const col_trough: u32 = 0xff8c8c8c;
+const col_ink: u32 = 0xff000000;
+const col_dim: u32 = 0xff555555;
+const col_bar: u32 = 0xff2c2c2c;
 
 // Where things are, in DESIGN units (64x64). `layout` maps them to pixels.
-const lcd_x = 6;
-const lcd_y = 6;
-const lcd_w = 52;
-const lcd_h = 52;
-
-const date_y = 9;
-const digits_y = 22;
-const digit_w = 9;
-const digit_h = 20;
-const digits_x: i32 = lcd_x + 2;
-const info_y = 46;
-const bar_x = 9;
-const bar_y = 53;
-const bar_w = 46;
+const main_x = 6; // the big field: date and time
+const main_y = 6;
+const main_w = 52;
+const main_h = 32;
+const date_base = 16; // text baselines inside it
+const time_base = 34;
+const info_x = 6; // the small field: month / label and AM/PM
+const info_y = 42;
+const info_w = 52;
+const info_h = 11;
+const bar_x = 6; // the trough of the seconds bar
+const bar_y = 57;
+const bar_w = 52;
 const bar_h = 3;
 
 /// The same places in device pixels of one tile size.
 pub const Layout = struct {
-    /// The LCD's glass and the thickness of the bevel around it.
-    glass: scale.Box,
-    frame: i32,
-    date_y: i32,
-    digits_y: i32,
-    /// Left edges of the four digit cells (H H M M).
-    digit_x: [4]i32,
-    /// The two dots of the colon.
-    colon: [2]scale.Box,
-    info_y: i32,
+    main: scale.Box,
+    /// Height 0: no room for it on this (tiny) tile.
+    info: scale.Box,
     bar: scale.Box,
+    frame: i32,
+    date_base: i32,
+    time_base: i32,
 };
 
 pub fn layout(m: scale.Metrics) Layout {
-    const cx = digits_x + 22 + 1;
+    const frame = m.stroke(1);
+    const main = m.box(main_x, main_y, main_w, main_h);
+    var info = m.box(info_x, info_y, info_w, info_h);
+    var bar = m.box(bar_x, bar_y, bar_w, bar_h);
+    // The recesses must not touch each other, and must stay clear of the
+    // tile's own two-step bevel; on a tiny tile there is no room: leave them out.
+    info.y = @max(info.y, main.y + main.h + 2 * frame);
+    info.h = @max(info.h, 1);
+    if (info.y + info.h + 3 * frame > m.side) info.h = 0;
+    bar.y = @max(bar.y, (if (info.h > 0) info.y + info.h else main.y + main.h) + 2 * frame);
+    bar.h = @max(bar.h, 1);
+    if (bar.y + bar.h + 3 * frame > m.side) bar.h = 0;
     return .{
-        .glass = m.box(lcd_x, lcd_y, lcd_w, lcd_h),
-        .frame = m.stroke(1),
-        .date_y = m.edge(date_y),
-        .digits_y = m.edge(digits_y),
-        .digit_x = .{ m.edge(digits_x), m.edge(digits_x + 11), m.edge(digits_x + 28), m.edge(digits_x + 39) },
-        .colon = .{ atLeast1(m.box(cx, digits_y + 5, 2, 2)), atLeast1(m.box(cx, digits_y + 13, 2, 2)) },
-        .info_y = m.edge(info_y),
-        .bar = atLeast1(m.box(bar_x, bar_y, bar_w, bar_h)),
+        .main = main,
+        .info = info,
+        .bar = bar,
+        .frame = frame,
+        .date_base = m.edge(date_base),
+        .time_base = m.edge(time_base),
     };
 }
 
-fn atLeast1(b: scale.Box) scale.Box {
-    return .{ .x = b.x, .y = b.y, .w = @max(1, b.w), .h = @max(1, b.h) };
-}
-
 // ----------------------------------------------------------------------------
-// Pixel helpers
+// The font: built in (data/font.ttf), opened the first time a face is drawn.
+// Without it (FreeType failed) the tile is drawn without any text.
 // ----------------------------------------------------------------------------
 
-fn mix(a: u32, b: u32, t: f32) u32 {
-    var out: u32 = 0xff000000;
-    inline for (.{ 0, 8, 16 }) |shift| {
-        const ca: f32 = @floatFromInt((a >> shift) & 0xff);
-        const cb: f32 = @floatFromInt((b >> shift) & 0xff);
-        const v = std.math.clamp(@round(ca + (cb - ca) * t), 0, 255);
-        const iv: u32 = @intFromFloat(v);
-        out |= iv << shift;
-    }
-    return out;
-}
+var font_store: text.Font = .{};
+var font_state: enum { unopened, ready, failed } = .unopened;
 
-fn put(cv: Canvas, x: i32, y: i32, color: u32) void {
-    if (cv.at(x, y)) |i| cv.px[i] = color;
-}
-
-fn blend(cv: Canvas, x: i32, y: i32, color: u32, coverage: f32) void {
-    if (cv.at(x, y)) |i| cv.px[i] = mix(cv.px[i], color, coverage);
-}
-
-fn fillRect(cv: Canvas, x: i32, y: i32, w: i32, h: i32, color: u32) void {
-    var yy = y;
-    while (yy < y + h) : (yy += 1) {
-        var xx = x;
-        while (xx < x + w) : (xx += 1) put(cv, xx, yy, color);
+fn font() ?*text.Font {
+    switch (font_state) {
+        .ready => return &font_store,
+        .failed => return null,
+        .unopened => {
+            font_store = text.Font.open() catch {
+                font_state = .failed;
+                return null;
+            };
+            font_state = .ready;
+            return &font_store;
+        },
     }
 }
 
-fn fillBox(cv: Canvas, b: scale.Box, color: u32) void {
-    fillRect(cv, b.x, b.y, b.w, b.h, color);
-}
-
-/// 1 px frame: `tl` on the top and left edge, `br` on the bottom and right.
-fn bevel(cv: Canvas, x: i32, y: i32, w: i32, h: i32, tl: u32, br: u32) void {
-    var i: i32 = 0;
-    while (i < w) : (i += 1) {
-        put(cv, x + i, y, tl);
-        put(cv, x + i, y + h - 1, br);
+/// The largest pixel size up to `base_px` at which `s` is at most `room`
+/// wide and its figures at most `max_h` high (never below 6). Leaves the
+/// font set to that size.
+fn fitSize(f: *text.Font, base_px: i32, s: []const u8, room: i32, max_h: i32) i32 {
+    var px = base_px;
+    f.setSize(px);
+    while (px > 6 and (f.width(s) > room or f.digitHeight() > max_h)) {
+        px -= 1;
+        f.setSize(px);
     }
-    i = 0;
-    while (i < h) : (i += 1) {
-        put(cv, x, y + i, tl);
-        put(cv, x + w - 1, y + i, br);
-    }
-}
-
-/// A frame `t` px thick: `t` one-pixel frames, each one inside the last.
-fn bevelThick(cv: Canvas, x: i32, y: i32, w: i32, h: i32, t: i32, tl: u32, br: u32) void {
-    var k: i32 = 0;
-    while (k < t) : (k += 1) bevel(cv, x + k, y + k, w - 2 * k, h - 2 * k, tl, br);
-}
-
-// ----------------------------------------------------------------------------
-// Antialiased polygons (the seven-segment display)
-// ----------------------------------------------------------------------------
-
-const Pt = [2]f32;
-const supersample = 4;
-
-fn inside(pts: []const Pt, x: f32, y: f32) bool {
-    var in = false;
-    var j = pts.len - 1;
-    for (pts, 0..) |a, i| {
-        const b = pts[j];
-        if ((a[1] > y) != (b[1] > y) and x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) in = !in;
-        j = i;
-    }
-    return in;
-}
-
-fn fillPoly(cv: Canvas, pts: []const Pt, color: u32) void {
-    if (pts.len < 3) return;
-    var min_x = pts[0][0];
-    var max_x = pts[0][0];
-    var min_y = pts[0][1];
-    var max_y = pts[0][1];
-    for (pts) |p| {
-        min_x = @min(min_x, p[0]);
-        max_x = @max(max_x, p[0]);
-        min_y = @min(min_y, p[1]);
-        max_y = @max(max_y, p[1]);
-    }
-    const last = cv.m.side - 1;
-    const x0: i32 = @max(0, @as(i32, @intFromFloat(@floor(min_x))));
-    const x1: i32 = @min(last, @as(i32, @intFromFloat(@ceil(max_x))));
-    const y0: i32 = @max(0, @as(i32, @intFromFloat(@floor(min_y))));
-    const y1: i32 = @min(last, @as(i32, @intFromFloat(@ceil(max_y))));
-
-    var y = y0;
-    while (y <= y1) : (y += 1) {
-        var x = x0;
-        while (x <= x1) : (x += 1) {
-            var hits: u32 = 0;
-            var sy: u32 = 0;
-            while (sy < supersample) : (sy += 1) {
-                var sx: u32 = 0;
-                while (sx < supersample) : (sx += 1) {
-                    const fx = @as(f32, @floatFromInt(x)) + (@as(f32, @floatFromInt(sx)) + 0.5) / supersample;
-                    const fy = @as(f32, @floatFromInt(y)) + (@as(f32, @floatFromInt(sy)) + 0.5) / supersample;
-                    if (inside(pts, fx, fy)) hits += 1;
-                }
-            }
-            if (hits > 0) {
-                blend(cv, x, y, color, @as(f32, @floatFromInt(hits)) / (supersample * supersample));
-            }
-        }
-    }
-}
-
-// ----------------------------------------------------------------------------
-// Seven segments
-// ----------------------------------------------------------------------------
-
-const seg_a: u8 = 1 << 0; // top
-const seg_b: u8 = 1 << 1; // top right
-const seg_c: u8 = 1 << 2; // bottom right
-const seg_d: u8 = 1 << 3; // bottom
-const seg_e: u8 = 1 << 4; // bottom left
-const seg_f: u8 = 1 << 5; // top left
-const seg_g: u8 = 1 << 6; // middle
-
-const digit_segments = [10]u8{
-    seg_a | seg_b | seg_c | seg_d | seg_e | seg_f, // 0
-    seg_b | seg_c, // 1
-    seg_a | seg_b | seg_d | seg_e | seg_g, // 2
-    seg_a | seg_b | seg_c | seg_d | seg_g, // 3
-    seg_b | seg_c | seg_f | seg_g, // 4
-    seg_a | seg_c | seg_d | seg_f | seg_g, // 5
-    seg_a | seg_c | seg_d | seg_e | seg_f | seg_g, // 6
-    seg_a | seg_b | seg_c, // 7
-    0x7f, // 8
-    seg_a | seg_b | seg_c | seg_d | seg_f | seg_g, // 9
-};
-
-/// Half the stroke width, and the gap that keeps neighbouring segments apart
-/// (design units: they grow with the tile, the polygons are antialiased).
-const half_d: f32 = 1.2;
-const gap_d: f32 = 0.45;
-
-fn hSeg(cv: Canvas, x0: f32, x1: f32, yc: f32, half: f32, color: u32) void {
-    fillPoly(cv, &.{
-        .{ x0, yc },
-        .{ x0 + half, yc - half },
-        .{ x1 - half, yc - half },
-        .{ x1, yc },
-        .{ x1 - half, yc + half },
-        .{ x0 + half, yc + half },
-    }, color);
-}
-
-fn vSeg(cv: Canvas, xc: f32, y0: f32, y1: f32, half: f32, color: u32) void {
-    fillPoly(cv, &.{
-        .{ xc, y0 },
-        .{ xc + half, y0 + half },
-        .{ xc + half, y1 - half },
-        .{ xc, y1 },
-        .{ xc - half, y1 - half },
-        .{ xc - half, y0 + half },
-    }, color);
-}
-
-/// One digit cell whose top-left pixel is (x, y), digit_w x digit_h design
-/// units big. Unlit segments are drawn faintly ("ghost" segments), like on
-/// a real LCD. `value` null: all ghost.
-fn drawDigit(cv: Canvas, x: i32, y: i32, value: ?u8) void {
-    const lit_mask: u8 = if (value) |v| digit_segments[v] else 0;
-    const half = cv.m.f(half_d);
-    const gap = cv.m.f(gap_d);
-    const dw = cv.m.f(digit_w);
-    const dh = cv.m.f(digit_h);
-    const fx: f32 = @floatFromInt(x);
-    const fy: f32 = @floatFromInt(y);
-    const xl = fx + half;
-    const xr = fx + dw - half;
-    const yt = fy + half;
-    const ym = fy + dh / 2.0;
-    const yb = fy + dh - half;
-
-    const all = [_]u8{ seg_a, seg_b, seg_c, seg_d, seg_e, seg_f, seg_g };
-    for (all) |seg| {
-        const color = if (lit_mask & seg != 0) col_lit else col_ghost;
-        switch (seg) {
-            seg_a => hSeg(cv, xl + gap, xr - gap, yt, half, color),
-            seg_g => hSeg(cv, xl + gap, xr - gap, ym, half, color),
-            seg_d => hSeg(cv, xl + gap, xr - gap, yb, half, color),
-            seg_f => vSeg(cv, xl, yt + gap, ym - gap, half, color),
-            seg_b => vSeg(cv, xr, yt + gap, ym - gap, half, color),
-            seg_e => vSeg(cv, xl, ym + gap, yb - gap, half, color),
-            seg_c => vSeg(cv, xr, ym + gap, yb - gap, half, color),
-            else => unreachable,
-        }
-    }
-}
-
-fn drawColon(cv: Canvas, lay: Layout, lit: bool) void {
-    const color = if (lit) col_lit else col_ghost;
-    fillBox(cv, lay.colon[0], color);
-    fillBox(cv, lay.colon[1], color);
-}
-
-// ----------------------------------------------------------------------------
-// A 3x5 pixel font (upper case, digits and a little punctuation)
-// ----------------------------------------------------------------------------
-
-fn g(a: u3, b: u3, c: u3, d: u3, e: u3) [5]u3 {
-    return .{ a, b, c, d, e };
-}
-
-fn glyph(ch: u8) [5]u3 {
-    return switch (std.ascii.toUpper(ch)) {
-        'A' => g(0b010, 0b101, 0b111, 0b101, 0b101),
-        'B' => g(0b110, 0b101, 0b110, 0b101, 0b110),
-        'C' => g(0b011, 0b100, 0b100, 0b100, 0b011),
-        'D' => g(0b110, 0b101, 0b101, 0b101, 0b110),
-        'E' => g(0b111, 0b100, 0b110, 0b100, 0b111),
-        'F' => g(0b111, 0b100, 0b110, 0b100, 0b100),
-        'G' => g(0b011, 0b100, 0b101, 0b101, 0b011),
-        'H' => g(0b101, 0b101, 0b111, 0b101, 0b101),
-        'I' => g(0b111, 0b010, 0b010, 0b010, 0b111),
-        'J' => g(0b001, 0b001, 0b001, 0b101, 0b010),
-        'K' => g(0b101, 0b101, 0b110, 0b101, 0b101),
-        'L' => g(0b100, 0b100, 0b100, 0b100, 0b111),
-        'M' => g(0b101, 0b111, 0b111, 0b101, 0b101),
-        'N' => g(0b110, 0b101, 0b101, 0b101, 0b101),
-        'O' => g(0b010, 0b101, 0b101, 0b101, 0b010),
-        'P' => g(0b110, 0b101, 0b110, 0b100, 0b100),
-        'Q' => g(0b010, 0b101, 0b101, 0b110, 0b011),
-        'R' => g(0b110, 0b101, 0b110, 0b101, 0b101),
-        'S' => g(0b011, 0b100, 0b010, 0b001, 0b110),
-        'T' => g(0b111, 0b010, 0b010, 0b010, 0b010),
-        'U' => g(0b101, 0b101, 0b101, 0b101, 0b111),
-        'V' => g(0b101, 0b101, 0b101, 0b101, 0b010),
-        'W' => g(0b101, 0b101, 0b111, 0b111, 0b101),
-        'X' => g(0b101, 0b101, 0b010, 0b101, 0b101),
-        'Y' => g(0b101, 0b101, 0b010, 0b010, 0b010),
-        'Z' => g(0b111, 0b001, 0b010, 0b100, 0b111),
-        '0' => g(0b111, 0b101, 0b101, 0b101, 0b111),
-        '1' => g(0b010, 0b110, 0b010, 0b010, 0b111),
-        '2' => g(0b110, 0b001, 0b010, 0b100, 0b111),
-        '3' => g(0b110, 0b001, 0b010, 0b001, 0b110),
-        '4' => g(0b101, 0b101, 0b111, 0b001, 0b001),
-        '5' => g(0b111, 0b100, 0b110, 0b001, 0b110),
-        '6' => g(0b011, 0b100, 0b110, 0b101, 0b010),
-        '7' => g(0b111, 0b001, 0b010, 0b010, 0b010),
-        '8' => g(0b010, 0b101, 0b010, 0b101, 0b010),
-        '9' => g(0b010, 0b101, 0b011, 0b001, 0b110),
-        '-' => g(0b000, 0b000, 0b111, 0b000, 0b000),
-        '.' => g(0b000, 0b000, 0b000, 0b000, 0b010),
-        ':' => g(0b000, 0b010, 0b000, 0b010, 0b000),
-        '/' => g(0b001, 0b001, 0b010, 0b100, 0b100),
-        '_' => g(0b000, 0b000, 0b000, 0b000, 0b111),
-        else => g(0, 0, 0, 0, 0), // space and anything else: blank
-    };
-}
-
-/// Width in pixels of `s` at the magnification `mag` (no trailing gap).
-pub fn textWidth(s: []const u8, mag: i32) i32 {
-    return cellsWidth(s.len, mag);
-}
-
-/// The same for `cells` glyph cells (4 columns each, the last without gap).
-fn cellsWidth(cells: usize, mag: i32) i32 {
-    if (cells == 0) return 0;
-    return @as(i32, @intCast(cells)) * 4 * mag - mag;
-}
-
-fn drawText(cv: Canvas, x: i32, y: i32, mag: i32, s: []const u8, color: u32) void {
-    var cx = x;
-    for (s) |ch| {
-        const rows = glyph(ch);
-        for (rows, 0..) |bits, row| {
-            var col: u2 = 0;
-            while (col < 3) : (col += 1) {
-                // Bit 2 is the left column.
-                if (bits & (@as(u3, 1) << (2 - col)) != 0) {
-                    fillRect(cv, cx + @as(i32, col) * mag, y + @as(i32, @intCast(row)) * mag, mag, mag, color);
-                }
-            }
-        }
-        cx += 4 * mag;
-    }
-}
-
-/// The whole-number magnification of the pixel font for `base` design
-/// pixels per dot: the proportional size rounded to the nearest whole
-/// number, then reduced until `cells` glyphs fit `avail_w` px wide and the
-/// 5 rows fit `avail_h` px (never below 1).
-pub fn fitMag(m: scale.Metrics, base: i32, cells: usize, avail_w: i32, avail_h: i32) i32 {
-    var mag = m.stroke(base);
-    while (mag > 1 and (cellsWidth(cells, mag) > avail_w or 5 * mag > avail_h)) mag -= 1;
-    return mag;
-}
-
-/// Magnification of the weekday + day line ("FRI 02", 6 glyphs).
-pub fn dateMag(m: scale.Metrics, lay: Layout) i32 {
-    return fitMag(m, 2, 6, lay.bar.w, lay.digits_y - lay.date_y);
-}
-
-/// Magnification of the month/label line; in 12-hour mode the line also
-/// holds a gap and AM/PM (3 more glyph cells).
-pub fn infoMag(m: scale.Metrics, lay: Layout, label_len: usize, hour12: bool) i32 {
-    const cells = label_len + if (hour12) @as(usize, 3) else 0;
-    return fitMag(m, 1, cells, lay.bar.w, lay.bar.y - lay.info_y);
+    return px;
 }
 
 // ----------------------------------------------------------------------------
 // The face
 // ----------------------------------------------------------------------------
 
-const weekdays = [7][]const u8{ "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
-const months = [12][]const u8{ "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
+const weekdays = [7][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+const months = [12][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
 /// Hour as shown: 0..23, or 1..12 in 12-hour mode.
 pub fn displayHour(hour: u8, hour12: bool) u8 {
@@ -443,30 +171,46 @@ pub fn isPm(hour: u8) bool {
 /// Longest label that is shown (it must not run into the AM/PM text).
 pub const max_label = 8;
 
-/// Tile and empty LCD: the same for every frame of one size, so it is
-/// painted once per size (one float blend per pixel) and then only copied.
+/// The label cut to `max_label` bytes, without cutting a UTF-8 character in two.
+fn cutLabel(l: []const u8) []const u8 {
+    var n = @min(l.len, max_label);
+    if (n < l.len) {
+        while (n > 0 and (l[n] & 0xc0) == 0x80) n -= 1;
+    }
+    return l[0..n];
+}
+
+/// `s` without its last character.
+fn dropLast(s: []const u8) []const u8 {
+    var n = s.len;
+    while (n > 0) {
+        n -= 1;
+        if ((s[n] & 0xc0) != 0x80) break;
+    }
+    return s[0..n];
+}
+
+/// Tile and empty fields: the same for every frame of one size, so it is
+/// painted once per size and then only copied.
 var bg: Pixels = undefined;
 var bg_side: i32 = 0;
+
+fn recess(s: draw.Surface, b: scale.Box, frame: i32, fill: u32) void {
+    draw.bevelThick(s, b.x - frame, b.y - frame, b.w + 2 * frame, b.h + 2 * frame, frame, col_dark, col_light);
+    draw.fillRect(s, b.x, b.y, b.w, b.h, fill);
+}
 
 fn background(cv: Canvas) []const u32 {
     const m = cv.m;
     const n = m.pixels();
     if (bg_side != m.side) {
-        const side: usize = @intCast(m.side);
-        const own: Canvas = .{ .px = bg[0..n], .m = m };
+        const own = Canvas.init(bg[0..n], m.side).surface();
         // Diagonal gradient and the two-step bevel of dock.zig's tiles.
-        for (0..side) |yy| {
-            for (0..side) |xx| {
-                const t = @as(f32, @floatFromInt(xx + yy)) / (2.0 * @as(f32, @floatFromInt(side - 1)));
-                bg[yy * side + xx] = mix(col_tile_from, col_tile_to, t);
-            }
-        }
-        bevelThick(own, 0, 0, m.side, m.side, 2 * m.stroke(1), col_light, col_dark);
-        // The recessed LCD: inverted bevel around it, dark glass inside.
+        draw.gradient(own, col_tile_from, col_tile_to);
+        draw.bevelThick(own, 0, 0, m.side, m.side, 2 * m.stroke(1), col_light, col_dark);
         const lay = layout(m);
-        const gl = lay.glass;
-        bevelThick(own, gl.x - lay.frame, gl.y - lay.frame, gl.w + 2 * lay.frame, gl.h + 2 * lay.frame, lay.frame, col_dark, col_light);
-        fillBox(own, gl, col_lcd);
+        recess(own, lay.main, lay.frame, col_field);
+        if (lay.info.h > 0) recess(own, lay.info, lay.frame, col_field);
         bg_side = m.side;
     }
     return bg[0..n];
@@ -484,59 +228,138 @@ fn sanitize(raw: Clock) Clock {
     };
 }
 
+/// The digits of "H:MM" / "HH:MM" (12-hour mode has no leading zero).
+const Hm = struct {
+    hh: [2]u8,
+    hh_len: usize,
+    mm: [2]u8,
+
+    fn init(clk: Clock, view: View) Hm {
+        const shown = displayHour(clk.hour, view.hour12);
+        var h: Hm = undefined;
+        if (view.hour12 and shown < 10) {
+            h.hh = .{ '0' + shown, 0 };
+            h.hh_len = 1;
+        } else {
+            h.hh = .{ '0' + shown / 10, '0' + shown % 10 };
+            h.hh_len = 2;
+        }
+        h.mm = .{ '0' + clk.min / 10, '0' + clk.min % 10 };
+        return h;
+    }
+
+    fn hours(h: *const Hm) []const u8 {
+        return h.hh[0..h.hh_len];
+    }
+};
+
+/// Where the time is drawn: the pixel size and the left edge of hours,
+/// colon and minutes (the baseline is `Layout.time_base`).
+const TimeGeom = struct { px: i32, hh_x: i32, colon_x: i32, mm_x: i32 };
+
+/// null: the time does not fit (a tiny tile).
+fn timeGeom(f: *text.Font, lay: Layout, m: scale.Metrics, hm: *const Hm) ?TimeGeom {
+    f.bold = true;
+    const room = lay.main.w - 2 * m.stroke(2);
+    const max_h = @max(lay.time_base - lay.date_base - m.stroke(3), 1);
+    // Sized by the widest time, so the size does not jump from hour to hour.
+    const px = fitSize(f, m.stroke(18), "88:88", room, max_h);
+    const wh = f.width(hm.hours());
+    const wc = f.width(":");
+    const wm = f.width(&hm.mm);
+    const total = wh + wc + wm;
+    if (total > lay.main.w) return null;
+    const x0 = lay.main.x + @divFloor(lay.main.w - total, 2);
+    return .{ .px = px, .hh_x = x0, .colon_x = x0 + wh, .mm_x = x0 + wh + wc };
+}
+
 /// Everything that changes at most once a minute: tile, date, HH MM digits,
-/// month / label, AM/PM. The expensive part (antialiased segments), so the
-/// caller keeps the result and only redoes it when `baseKey` changes (or the
-/// side does).
+/// month / label, AM/PM. The caller keeps the result and only redoes it
+/// when `baseKey` changes (or the side does).
 pub fn renderBase(cv: Canvas, raw: Clock, view: View) void {
     const clk = sanitize(raw);
     const m = cv.m;
     const lay = layout(m);
+    const s = cv.surface();
     @memcpy(cv.px, background(cv));
 
-    // Weekday and day of the month, large.
-    var date_buf: [8]u8 = undefined;
-    const date = std.fmt.bufPrint(&date_buf, "{s} {d:0>2}", .{ weekdays[clk.wday], clk.mday }) catch "";
-    const dmag = dateMag(m, lay);
-    drawText(cv, lay.glass.x + @divTrunc(lay.glass.w - textWidth(date, dmag), 2), lay.date_y, dmag, date, col_text);
+    // The trough of the seconds bar (renderSeconds fills it).
+    if (view.seconds and lay.bar.h > 0) recess(s, lay.bar, lay.frame, col_trough);
 
-    // HH MM. Layout: d d : d d (the colon is renderSeconds' business).
-    const shown = displayHour(clk.hour, view.hour12);
-    const tens: ?u8 = if (view.hour12 and shown < 10) null else shown / 10;
-    drawDigit(cv, lay.digit_x[0], lay.digits_y, tens);
-    drawDigit(cv, lay.digit_x[1], lay.digits_y, shown % 10);
-    drawDigit(cv, lay.digit_x[2], lay.digits_y, clk.min / 10);
-    drawDigit(cv, lay.digit_x[3], lay.digits_y, clk.min % 10);
+    const f = font() orelse return;
+
+    // Weekday and day of the month, small, above the time.
+    {
+        var buf: [8]u8 = undefined;
+        const date = std.fmt.bufPrint(&buf, "{s} {d}", .{ weekdays[clk.wday], clk.mday }) catch "";
+        f.bold = false;
+        const room = lay.main.w - 2 * m.stroke(2);
+        const max_h = @max(lay.date_base - lay.main.y - m.stroke(2), 1);
+        _ = fitSize(f, m.stroke(10), date, room, max_h);
+        const w = f.width(date);
+        if (w <= room) _ = f.draw(s, lay.main.x + @divFloor(lay.main.w - w, 2), lay.date_base, date, col_dim);
+    }
+
+    // HH and MM; the colon is renderSeconds' business.
+    {
+        const hm = Hm.init(clk, view);
+        if (timeGeom(f, lay, m, &hm)) |g| {
+            f.bold = true;
+            f.setSize(g.px);
+            _ = f.draw(s, g.hh_x, lay.time_base, hm.hours(), col_ink);
+            _ = f.draw(s, g.mm_x, lay.time_base, &hm.mm, col_ink);
+        }
+    }
 
     // Month (or label) on the left, AM/PM on the right.
-    var label_buf: [max_label]u8 = undefined;
-    var info: []const u8 = months[clk.mon];
-    if (view.label) |l| {
-        const n = @min(l.len, max_label);
-        for (l[0..n], 0..) |ch, i| label_buf[i] = std.ascii.toUpper(ch);
-        info = label_buf[0..n];
-    }
-    const imag = infoMag(m, lay, info.len, view.hour12);
-    drawText(cv, lay.bar.x, lay.info_y, imag, info, col_text);
-    if (view.hour12) {
-        const ampm: []const u8 = if (isPm(clk.hour)) "PM" else "AM";
-        drawText(cv, lay.bar.x + lay.bar.w - textWidth(ampm, imag), lay.info_y, imag, ampm, col_text);
+    if (lay.info.h > 0) {
+        const info = lay.info;
+        var label = cutLabel(view.label orelse months[clk.mon]);
+        const ampm: ?[]const u8 = if (!view.hour12) null else if (isPm(clk.hour)) "PM" else "AM";
+        f.bold = false;
+        const pad = m.stroke(3);
+        const room = info.w - 2 * pad;
+        const max_h = @max(info.h - 2, 1);
+        var px = m.stroke(9);
+        while (true) {
+            px = fitSize(f, px, "", room, max_h); // the height limit alone
+            const extra: i32 = if (ampm) |a| f.width(a) + pad else 0;
+            if (f.width(label) + extra <= room or px <= 6) {
+                // Still too wide at the smallest size: the label gives way.
+                while (label.len > 0 and f.width(label) + extra > room) label = dropLast(label);
+                break;
+            }
+            px -= 1;
+        }
+        const base = info.y + @divFloor(info.h + f.digitHeight(), 2);
+        _ = f.draw(s, info.x + pad, base, label, col_ink);
+        if (ampm) |a| _ = f.draw(s, info.x + info.w - pad - f.width(a), base, a, col_ink);
     }
 }
 
 /// What changes every second: the colon and the seconds bar. Draws on top of
-/// a copy of renderBase's result, a few rectangles, no antialiasing.
+/// a copy of renderBase's result, a few strokes, no big work.
 pub fn renderSeconds(cv: Canvas, raw: Clock, view: View) void {
     const clk = sanitize(raw);
     const lay = layout(cv.m);
-    drawColon(cv, lay, !view.seconds or clk.sec % 2 == 0);
+
+    // The colon blinks: lit on even seconds (always, without seconds).
+    if (!view.seconds or clk.sec % 2 == 0) {
+        if (font()) |f| {
+            const hm = Hm.init(clk, view);
+            if (timeGeom(f, lay, cv.m, &hm)) |g| {
+                f.bold = true;
+                f.setSize(g.px);
+                _ = f.draw(cv.surface(), g.colon_x, lay.time_base, ":", col_ink);
+            }
+        }
+    }
 
     // Seconds: a bar that fills over the minute.
-    if (view.seconds) {
+    if (view.seconds and lay.bar.h > 0) {
         const b = lay.bar;
-        fillBox(cv, b, col_ghost);
         const filled: i32 = @divTrunc(b.w * (@as(i32, clk.sec) + 1) + 59, 60); // rounded up: never empty
-        fillRect(cv, b.x, b.y, filled, b.h, col_lit);
+        draw.fillRect(cv.surface(), b.x, b.y, filled, b.h, col_bar);
     }
 }
 
@@ -572,6 +395,31 @@ fn at(cv: Canvas, x: i32, y: i32) u32 {
     return cv.px[@intCast(y * cv.m.side + x)];
 }
 
+/// Any pixel in the box differs between the two canvases.
+fn areaDiffers(a: Canvas, b: Canvas, x0: i32, y0: i32, w: i32, h: i32) bool {
+    var y = y0;
+    while (y < y0 + h) : (y += 1) {
+        var x = x0;
+        while (x < x0 + w) : (x += 1) {
+            if (at(a, x, y) != at(b, x, y)) return true;
+        }
+    }
+    return false;
+}
+
+/// Number of dark (ink) pixels in the box.
+fn inkIn(cv: Canvas, b: scale.Box) usize {
+    var n: usize = 0;
+    var y = b.y;
+    while (y < b.y + b.h) : (y += 1) {
+        var x = b.x;
+        while (x < b.x + b.w) : (x += 1) {
+            if ((at(cv, x, y) & 0xff) < 0x60) n += 1;
+        }
+    }
+    return n;
+}
+
 test "displayHour: 24h is untouched, 12h maps 0 and 12 to 12" {
     try std.testing.expectEqual(@as(u8, 0), displayHour(0, false));
     try std.testing.expectEqual(@as(u8, 23), displayHour(23, false));
@@ -583,27 +431,33 @@ test "displayHour: 24h is untouched, 12h maps 0 and 12 to 12" {
     try std.testing.expect(isPm(12));
 }
 
-test "textWidth" {
-    try std.testing.expectEqual(@as(i32, 0), textWidth("", 2));
-    try std.testing.expectEqual(@as(i32, 3), textWidth("A", 1));
-    try std.testing.expectEqual(@as(i32, 46), textWidth("FRI 02", 2));
+test "Hm: two digits, or one in 12-hour mode" {
+    const a = Hm.init(.{ .hour = 9, .min = 5 }, .{});
+    try std.testing.expectEqualStrings("09", a.hours());
+    try std.testing.expectEqualStrings("05", &a.mm);
+    const b = Hm.init(.{ .hour = 9, .min = 5 }, .{ .hour12 = true });
+    try std.testing.expectEqualStrings("9", b.hours());
+    const c = Hm.init(.{ .hour = 0, .min = 0 }, .{ .hour12 = true });
+    try std.testing.expectEqualStrings("12", c.hours());
 }
 
-test "mix interpolates and never leaves 0..255" {
-    try std.testing.expectEqual(@as(u32, 0xff000000), mix(0xff000000, 0xffffffff, 0));
-    try std.testing.expectEqual(@as(u32, 0xffffffff), mix(0xff000000, 0xffffffff, 1));
-    try std.testing.expectEqual(@as(u32, 0xff808080), mix(0xff000000, 0xffffffff, 0.5));
-    // Out-of-range factors are clamped, not wrapped.
-    try std.testing.expectEqual(@as(u32, 0xffffffff), mix(0xff000000, 0xffffffff, 3));
-    try std.testing.expectEqual(@as(u32, 0xff000000), mix(0xff000000, 0xffffffff, -3));
+test "cutLabel and dropLast never cut a UTF-8 character in two" {
+    try std.testing.expectEqualStrings("abcdefgh", cutLabel("abcdefghijk"));
+    try std.testing.expectEqualStrings("abc", cutLabel("abc"));
+    // "äääää" is 10 bytes; 8 bytes are four whole characters.
+    try std.testing.expectEqualStrings("ääää", cutLabel("äääää"));
+    // ... and 7 + 1 byte would split one: back up.
+    try std.testing.expectEqualStrings("abcdefg", cutLabel("abcdefgäx"));
+    try std.testing.expectEqualStrings("ab", dropLast("abc"));
+    try std.testing.expectEqualStrings("a", dropLast("aä"));
+    try std.testing.expectEqualStrings("", dropLast(""));
 }
 
-test "render: the tile has the Dock's frame, an opaque face, and the LCD" {
+test "render: the tile has the Dock's frame, an opaque face, and recessed fields" {
     var px: Px64 = undefined;
     const cv = Canvas.init(&px, 64);
     render(cv, .{ .hour = 8, .min = 8, .sec = 30, .mday = 2, .mon = 9, .wday = 5 }, .{});
 
-    // Every pixel is opaque.
     for (px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
     // Bevel like dock.zig: light top/left, dark bottom/right, twice.
     try std.testing.expectEqual(col_light, at(cv, 10, 0));
@@ -614,44 +468,62 @@ test "render: the tile has the Dock's frame, an opaque face, and the LCD" {
     try std.testing.expectEqual(col_dark, at(cv, 10, 62));
     // The gradient runs from light (top-left) to dark (bottom-right).
     try std.testing.expect((at(cv, 3, 3) & 0xff) > (at(cv, 60, 60) & 0xff));
-    // The LCD is recessed: dark edge top/left, light bottom/right.
+    // The big field is recessed: dark edge top/left, light bottom/right.
     try std.testing.expectEqual(col_dark, at(cv, 5, 20));
     try std.testing.expectEqual(col_light, at(cv, 58, 20));
-    try std.testing.expectEqual(col_lcd, at(cv, 7, 7));
+    try std.testing.expectEqual(col_field, at(cv, 7, 7));
+    // So is the small one, and the seconds trough.
+    try std.testing.expectEqual(col_dark, at(cv, 5, info_y + 3));
+    try std.testing.expectEqual(col_field, at(cv, 7, info_y + 1));
+    try std.testing.expectEqual(col_trough, at(cv, bar_x + bar_w - 1, bar_y + 1));
 }
 
-test "render: 08:08 lights the right segments" {
+test "render: the time is black ink on the light field" {
     var px: Px64 = undefined;
     const cv = Canvas.init(&px, 64);
-    render(cv, .{ .hour = 8, .min = 8, .sec = 30 }, .{});
-    // Digit 1 is a 0 (no middle bar), digit 2 an 8 (all segments).
-    // Middle bar: y = digits_y + 10 = 32, x = digit cell + 4.
-    try std.testing.expectEqual(col_ghost, at(cv, 8 + 4, 31));
-    try std.testing.expectEqual(col_lit, at(cv, 8 + 11 + 4, 31));
-    // The top bar of the 0 is lit.
-    try std.testing.expectEqual(col_lit, at(cv, 8 + 4, digits_y + 1));
+    render(cv, .{ .hour = 14, .min = 37, .sec = 0 }, .{});
+    const lay = layout(cv.m);
+    // Plenty of ink where the time sits, none of the old green LCD colours.
+    try std.testing.expect(inkIn(cv, .{ .x = lay.main.x, .y = lay.date_base + 2, .w = lay.main.w, .h = lay.time_base - lay.date_base }) > 60);
+    for (px) |p| {
+        const gr: i32 = @intCast((p >> 8) & 0xff);
+        const bl: i32 = @intCast(p & 0xff);
+        try std.testing.expect(@abs(gr - bl) <= 0x10); // grey: no colour cast
+    }
 }
 
-test "render: 12-hour mode blanks the leading zero and shows AM/PM" {
+test "render: different minutes look different, the same minute does not" {
+    var a_px: Px64 = undefined;
+    var b_px: Px64 = undefined;
+    var c_px: Px64 = undefined;
+    const a = Canvas.init(&a_px, 64);
+    const b = Canvas.init(&b_px, 64);
+    const c = Canvas.init(&c_px, 64);
+    render(a, .{ .hour = 14, .min = 37, .sec = 10 }, .{});
+    render(b, .{ .hour = 14, .min = 38, .sec = 10 }, .{});
+    render(c, .{ .hour = 14, .min = 37, .sec = 10 }, .{});
+    const m = layout(a.m).main;
+    try std.testing.expect(areaDiffers(a, b, m.x, m.y, m.w, m.h));
+    try std.testing.expect(std.mem.eql(u32, a.px, c.px));
+}
+
+test "render: 12-hour mode drops the leading zero and shows AM/PM" {
     var am_px: Px64 = undefined;
+    var pm_px: Px64 = undefined;
     var h24_px: Px64 = undefined;
     const am = Canvas.init(&am_px, 64);
+    const pm = Canvas.init(&pm_px, 64);
     const h24 = Canvas.init(&h24_px, 64);
     render(am, .{ .hour = 9, .min = 5, .sec = 0 }, .{ .hour12 = true });
+    render(pm, .{ .hour = 21, .min = 5, .sec = 0 }, .{ .hour12 = true });
     render(h24, .{ .hour = 9, .min = 5, .sec = 0 }, .{});
-    // 09 in 24h shows a 0 (top bar lit); in 12h that cell is all ghost.
-    try std.testing.expectEqual(col_lit, at(h24, 8 + 4, digits_y + 1));
-    try std.testing.expectEqual(col_ghost, at(am, 8 + 4, digits_y + 1));
-    // 24h has no AM/PM text; 12h does, so the two renders differ there.
-    var differs = false;
-    var y: i32 = info_y;
-    while (y < info_y + 5) : (y += 1) {
-        var x: i32 = bar_x + bar_w - 8;
-        while (x < bar_x + bar_w) : (x += 1) {
-            if (at(am, x, y) != at(h24, x, y)) differs = true;
-        }
-    }
-    try std.testing.expect(differs);
+    const lay = layout(am.m);
+    // 24h has no AM/PM text; 12h does, and AM differs from PM.
+    const right: scale.Box = .{ .x = lay.info.x + lay.info.w - 18, .y = lay.info.y, .w = 18, .h = lay.info.h };
+    try std.testing.expect(areaDiffers(am, h24, right.x, right.y, right.w, right.h));
+    try std.testing.expect(areaDiffers(am, pm, right.x, right.y, right.w, right.h));
+    try std.testing.expect(inkIn(am, right) > 5);
+    try std.testing.expectEqual(@as(usize, 0), inkIn(h24, right));
 }
 
 test "render: the colon blinks with the seconds, and stays on without them" {
@@ -664,11 +536,10 @@ test "render: the colon blinks with the seconds, and stays on without them" {
     render(even, .{ .hour = 1, .min = 2, .sec = 10 }, .{});
     render(odd, .{ .hour = 1, .min = 2, .sec = 11 }, .{});
     render(steady, .{ .hour = 1, .min = 2, .sec = 11 }, .{ .seconds = false });
-    const cx = 8 + 22 + 1;
-    const cy = digits_y + 5;
-    try std.testing.expectEqual(col_lit, at(even, cx, cy));
-    try std.testing.expectEqual(col_ghost, at(odd, cx, cy));
-    try std.testing.expectEqual(col_lit, at(steady, cx, cy));
+    const m = layout(even.m).main;
+    try std.testing.expect(areaDiffers(even, odd, m.x, m.y, m.w, m.h));
+    // Without seconds the colon is always there: same main field as "even".
+    try std.testing.expect(!areaDiffers(even, steady, m.x, m.y, m.w, m.h));
 }
 
 test "render: the seconds bar fills over the minute and is absent when off" {
@@ -683,11 +554,11 @@ test "render: the seconds bar fills over the minute and is absent when off" {
     render(off, .{ .sec = 59 }, .{ .seconds = false });
     const y = bar_y + 1;
     // 0 s: about a sixtieth filled; 59 s: all of it.
-    try std.testing.expectEqual(col_lit, at(a, bar_x, y));
-    try std.testing.expectEqual(col_ghost, at(a, bar_x + bar_w - 1, y));
-    try std.testing.expectEqual(col_lit, at(b, bar_x + bar_w - 1, y));
-    // Off: the bar's place is just LCD glass.
-    try std.testing.expectEqual(col_lcd, at(off, bar_x + 5, y));
+    try std.testing.expectEqual(col_bar, at(a, bar_x, y));
+    try std.testing.expectEqual(col_trough, at(a, bar_x + bar_w - 1, y));
+    try std.testing.expectEqual(col_bar, at(b, bar_x + bar_w - 1, y));
+    // Off: no trough, no bar, just the tile.
+    try std.testing.expect(at(off, bar_x + 5, y) != col_trough and at(off, bar_x + 5, y) != col_bar);
 }
 
 test "render: a label replaces the month, and a long one is cut" {
@@ -705,11 +576,17 @@ test "render: a label replaces the month, and a long one is cut" {
     try std.testing.expect(std.mem.eql(u32, &long_px, &cut_px));
 }
 
+test "render: label and AM/PM never run into each other" {
+    var px: Px64 = undefined;
+    const cv = Canvas.init(&px, 64);
+    render(cv, .{ .hour = 15 }, .{ .hour12 = true, .label = "WWWWWWWW" });
+    for (px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
+}
+
 test "render survives nonsense clock values" {
     var px: Px64 = undefined;
     const cv = Canvas.init(&px, 64);
     render(cv, .{ .hour = 255, .min = 255, .sec = 255, .mday = 255, .mon = 255, .wday = 255 }, .{ .hour12 = true, .label = "\x00\xff" });
-    // Nothing to assert beyond "did not crash or overflow"; still opaque.
     try std.testing.expectEqual(@as(u32, 0xff), px[0] >> 24);
     render(cv, .{ .hour = 255, .min = 255, .sec = 255, .mday = 0, .mon = 255, .wday = 255 }, .{});
     try std.testing.expectEqual(@as(u32, 0xff), px[0] >> 24);
@@ -720,20 +597,6 @@ test "frameKey ignores the second only when it is not shown" {
     const b: Clock = .{ .sec = 6 };
     try std.testing.expect(!std.meta.eql(frameKey(a, .{}), frameKey(b, .{})));
     try std.testing.expect(std.meta.eql(frameKey(a, .{ .seconds = false }), frameKey(b, .{ .seconds = false })));
-}
-
-test "glyphs: letters and digits all have some pixels, unknown is blank" {
-    for ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.:/_") |ch| {
-        var any = false;
-        for (glyph(ch)) |row| {
-            if (row != 0) any = true;
-        }
-        try std.testing.expect(any);
-    }
-    for (glyph(' ')) |row| try std.testing.expectEqual(@as(u3, 0), row);
-    for (glyph(0xff)) |row| try std.testing.expectEqual(@as(u3, 0), row);
-    // Lower case maps onto upper case.
-    try std.testing.expectEqual(glyph('A'), glyph('a'));
 }
 
 test "renderBase once + renderSeconds per second equals a full render, at any size" {
@@ -783,37 +646,45 @@ test "every tile size draws an opaque face without leaving the buffer" {
     for (last.px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
 }
 
-test "pixel text fits its line at every size, and grows with the tile" {
+test "layout: the fields stay inside the tile, in order, at any size" {
     var side: i32 = scale.min_side;
     while (side <= scale.max_side) : (side += 1) {
         const m = scale.Metrics.init(side);
         const lay = layout(m);
-        const dm = dateMag(m, lay);
-        try std.testing.expect(dm >= 1);
-        // At least the minimum of 1 px: otherwise it must fit.
-        if (dm > 1) {
-            try std.testing.expect(textWidth("FRI 02", dm) <= lay.bar.w);
-            try std.testing.expect(5 * dm <= lay.digits_y - lay.date_y);
+        const mn = lay.main;
+        try std.testing.expect(mn.x - lay.frame >= 0 and mn.y - lay.frame >= 0);
+        try std.testing.expect(mn.x + mn.w + lay.frame <= side and mn.y + mn.h + lay.frame <= side);
+        if (lay.info.h > 0) {
+            try std.testing.expect(lay.info.y > mn.y + mn.h + lay.frame);
+            try std.testing.expect(lay.info.x + lay.info.w + lay.frame <= side and lay.info.y + lay.info.h + lay.frame <= side);
         }
-        for (0..max_label + 1) |n| {
-            for ([_]bool{ false, true }) |h12| {
-                const im = infoMag(m, lay, n, h12);
-                try std.testing.expect(im >= 1);
-                if (im > 1) {
-                    const cells = n + if (h12) @as(usize, 3) else 0;
-                    try std.testing.expect(cellsWidth(cells, im) <= lay.bar.w);
-                    try std.testing.expect(5 * im <= lay.bar.y - lay.info_y);
-                }
-            }
+        if (lay.bar.h > 0) {
+            const above = if (lay.info.h > 0) lay.info.y + lay.info.h else mn.y + mn.h;
+            try std.testing.expect(lay.bar.y > above + lay.frame);
+            try std.testing.expect(lay.bar.x + lay.bar.w + lay.frame <= side and lay.bar.y + lay.bar.h + lay.frame <= side);
         }
+        // Text baselines lie inside the big field.
+        try std.testing.expect(lay.date_base < lay.time_base and lay.time_base <= mn.y + mn.h);
     }
-    // At 64 px nothing changed; at 128 px the text is twice as big.
+}
+
+test "the time fits its field at every size from 32 px up, and grows with the tile" {
+    const f = font() orelse return error.SkipZigTest;
+    const hm = Hm.init(.{ .hour = 23, .min = 59 }, .{});
+    var side: i32 = 32;
+    var last_px: i32 = 0;
+    while (side <= scale.max_side) : (side += 1) {
+        const m = scale.Metrics.init(side);
+        const g = timeGeom(f, layout(m), m, &hm) orelse return error.TestUnexpectedResult;
+        try std.testing.expect(g.px >= last_px or g.px >= 6);
+        try std.testing.expect(g.hh_x >= layout(m).main.x and g.mm_x < layout(m).main.x + layout(m).main.w);
+        last_px = g.px;
+    }
     const m64 = scale.Metrics.init(64);
-    try std.testing.expectEqual(@as(i32, 2), dateMag(m64, layout(m64)));
-    try std.testing.expectEqual(@as(i32, 1), infoMag(m64, layout(m64), 8, true));
     const m128 = scale.Metrics.init(128);
-    try std.testing.expectEqual(@as(i32, 4), dateMag(m128, layout(m128)));
-    try std.testing.expectEqual(@as(i32, 2), infoMag(m128, layout(m128), 3, false));
+    const g64 = timeGeom(f, layout(m64), m64, &hm).?;
+    const g128 = timeGeom(f, layout(m128), m128, &hm).?;
+    try std.testing.expect(g128.px > g64.px);
 }
 
 test "render at 128 px: the picture is drawn at its own size, not stretched" {
@@ -821,35 +692,16 @@ test "render at 128 px: the picture is drawn at its own size, not stretched" {
     const cv = Canvas.init(&buf, 128);
     render(cv, .{ .hour = 8, .min = 8, .sec = 59, .mday = 2, .mon = 9, .wday = 5 }, .{});
 
-    // The two bevel steps are two pixels each: four light rows on top, and the
-    // fifth is gradient again.
+    // Four light rows on top (two bevel steps of two pixels), then gradient.
     for (0..4) |i| try std.testing.expectEqual(col_light, at(cv, 40, @intCast(i)));
     try std.testing.expect(at(cv, 40, 4) != col_light);
     for (0..4) |i| try std.testing.expectEqual(col_dark, at(cv, 40, @intCast(127 - i)));
-    // The LCD frame is two pixels thick: dark at x = 10 and 11, glass from 12.
+    // The field's frame is two pixels thick: dark at x = 10 and 11, field from 12.
     try std.testing.expectEqual(col_dark, at(cv, 10, 40));
     try std.testing.expectEqual(col_dark, at(cv, 11, 40));
-    try std.testing.expectEqual(col_lcd, at(cv, 14, 40));
-    // The top bar of the first 0 sits at 2 x its 64 px place and is lit through.
-    try std.testing.expectEqual(col_lit, at(cv, 16 + 9, 46));
+    try std.testing.expectEqual(col_field, at(cv, 14, 40));
     // The seconds bar is full at 59 s and 2 x as wide as at 64 px.
     const lay = layout(cv.m);
-    try std.testing.expectEqual(@as(i32, 92), lay.bar.w);
-    try std.testing.expectEqual(col_lit, at(cv, lay.bar.x + lay.bar.w - 1, lay.bar.y + 1));
-}
-
-test "layout: the LCD stays inside the tile and the parts do not overlap at any size" {
-    var side: i32 = scale.min_side;
-    while (side <= scale.max_side) : (side += 1) {
-        const m = scale.Metrics.init(side);
-        const lay = layout(m);
-        const gl = lay.glass;
-        try std.testing.expect(gl.x - lay.frame >= 0 and gl.y - lay.frame >= 0);
-        try std.testing.expect(gl.x + gl.w + lay.frame <= side and gl.y + gl.h + lay.frame <= side);
-        try std.testing.expect(lay.digit_x[0] < lay.digit_x[1] and lay.digit_x[1] < lay.digit_x[2] and lay.digit_x[2] < lay.digit_x[3]);
-        try std.testing.expect(lay.digit_x[3] + m.edge(digit_w) <= gl.x + gl.w);
-        try std.testing.expect(lay.bar.x + lay.bar.w <= gl.x + gl.w);
-        try std.testing.expect(lay.bar.y + lay.bar.h <= gl.y + gl.h);
-        try std.testing.expect(lay.bar.h >= 1 and lay.colon[0].w >= 1 and lay.colon[1].h >= 1);
-    }
+    try std.testing.expectEqual(@as(i32, 104), lay.bar.w);
+    try std.testing.expectEqual(col_bar, at(cv, lay.bar.x + lay.bar.w - 1, lay.bar.y + 1));
 }

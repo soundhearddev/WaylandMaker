@@ -20,8 +20,10 @@ const c = @cImport({
 });
 
 test {
+    _ = @import("draw.zig");
     _ = @import("face.zig");
     _ = @import("options.zig");
+    _ = @import("text.zig");
     _ = scale;
 }
 

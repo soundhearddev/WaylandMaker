@@ -1,13 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0
-//
-// The tile: NeXTSTEP-style, like the Dock's own tiles and wl-krb.
-//
-//   [battery picture]  87 %      data/battery.png (+ data/charging.png on top while charging)
-//   [ 1:23 h    12 W ]           recessed field: time left / power (a click flips the page)
-//   [#########-------]           recessed trough with the charge
-//
-// Text is FreeType (the font is built in), the pictures are PNGs built in: replace
-// data/battery.png and data/charging.png and rebuild, no code to touch.
 
 const std = @import("std");
 const battery = @import("battery.zig");
@@ -57,8 +48,8 @@ const pic_x = 5;
 const pic_y = 5;
 const pic_w = 26;
 const pic_h = 20;
-const pct_x = 34;
-const pct_w = 25;
+const pct_x = 32;
+const pct_w = 27;
 const field_x = 6;
 const field_y = 30;
 const field_w = 52;
@@ -210,7 +201,7 @@ pub fn key(v: View) Key {
             }
         },
         .health => if (i.present) {
-            if (i.health) |h| put(&k.a, "h {d}%", .{h});
+            if (i.health) |h| put(&k.a, "cap {d}%", .{h});
         },
     }
     if (k.a[0] == 0) {
@@ -396,7 +387,7 @@ pub fn render(cv: Canvas, a: *Assets, v: View) void {
             f.setSize(px);
             w1 = f.width(digits);
             dh = f.digitHeight();
-            small = @max(@divFloor(px * 6, 11), 6);
+            small = @max(@divFloor(px * 5, 11), 6);
             f.setSize(small);
             const total = w1 + (if (sign.len > 0) f.width(sign) + gap else 0);
             if ((dh <= lay.pct.h and total <= lay.pct.w) or px <= 7) break;
@@ -412,6 +403,7 @@ pub fn render(cv: Canvas, a: *Assets, v: View) void {
             _ = f.draw(cv.s, lay.pct.x + w1 + gap, base, sign, ink);
         }
     }
+
     // The field: one text, big, centred.
     {
         const sa = str(&k.a);
@@ -458,12 +450,12 @@ fn info(pct: u8, status: battery.Status) Info {
 test "formatting of the field" {
     const k = key(.{ .info = info(87, .discharging) });
     try std.testing.expectEqualStrings("1:23 h", str(&k.a));
-    try std.testing.expectEqualStrings("12 W", str(&k.b));
+    try std.testing.expectEqualStrings("12 W", str(&key(.{ .info = info(87, .discharging), .page = .power }).a));
     var i = info(87, .discharging);
     i.power_mw = 7_440;
-    try std.testing.expectEqualStrings("7.4 W", str(&key(.{ .info = i }).b));
+    try std.testing.expectEqualStrings("7.4 W", str(&key(.{ .info = i, .page = .power }).a));
     try std.testing.expectEqualStrings("12.1 V", str(&key(.{ .info = info(5, .full), .page = .voltage }).a));
-    try std.testing.expectEqualStrings("h 94%", str(&key(.{ .info = info(5, .full), .page = .health }).a));
+    try std.testing.expectEqualStrings("cap 94%", str(&key(.{ .info = info(5, .full), .page = .health }).a));
     // No number: the status; no battery: say so; a page without its number: a dash.
     var n = info(100, .full);
     n.minutes = null;
@@ -476,15 +468,16 @@ test "formatting of the field" {
 }
 
 test "key: only what is visible makes a new frame" {
-    const base = key(.{ .info = info(50, .discharging) });
+    const base = key(.{ .info = info(50, .discharging), .page = .power });
     var i = info(50, .discharging);
     i.power_mw = 12_340; // still "12 W"
     i.voltage_mv = 11_900; // not on this page
-    try std.testing.expect(std.meta.eql(base, key(.{ .info = i })));
+    try std.testing.expect(std.meta.eql(base, key(.{ .info = i, .page = .power })));
     i.power_mw = 13_000;
-    try std.testing.expect(!std.meta.eql(base, key(.{ .info = i })));
+    try std.testing.expect(!std.meta.eql(base, key(.{ .info = i, .page = .power })));
     try std.testing.expect(!std.meta.eql(base, key(.{ .info = info(51, .discharging) })));
     try std.testing.expect(!std.meta.eql(base, key(.{ .info = info(50, .discharging), .page = .voltage })));
+    try std.testing.expect(std.meta.eql(key(.{ .info = i }), key(.{ .info = info(50, .discharging) }))); // time page ignores power
 }
 
 test "level: amber and red only while not charging" {
@@ -497,7 +490,7 @@ test "level: amber and red only while not charging" {
 }
 
 test "pages cycle" {
-    try std.testing.expectEqual(Page.time, Page.time.next().next().next());
+    try std.testing.expectEqual(Page.time, Page.time.next().next().next().next());
 }
 
 test "render: opaque, Dock bevel, recessed field" {

@@ -23,11 +23,11 @@ pub const usage =
     \\      --snapshot FILE  draw one frame into FILE (PPM image) and exit; no
     \\                       Wayland connection needed
     \\      --size PX        with --snapshot: draw the picture at PX x PX (16..256, default 64)
-    \\      --page NAME      with --snapshot: time, voltage or health (default: time)
+    \\      --page NAME      with --snapshot: time, power, voltage or health (default: time)
     \\  -h, --help           show this text
     \\
     \\A left click on the tile reads the battery again and flips the text field:
-    \\time left and power, voltage, health (full charge against design capacity).
+    \\time left, power, voltage, health (full charge against design capacity).
     \\
 ;
 

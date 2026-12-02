@@ -1,14 +1,14 @@
 # wl-clock
 
 Eine Uhr als **DockApp** für [wmaker-wl](https://github.com/soundhearddev/WaylandMaker) -- und
-zugleich die Vorlage, wie man eine eigene schreibt. Sie zeichnet eine 64×64-Kachel im Look der
-Dock-Kacheln von wmaker-wl (hell abgeschrägter Rahmen mit Verlauf, wie bei Window Maker) mit einem
-eingelassenen LCD darin:
+zugleich die Vorlage, wie man eine eigene schreibt. Sie zeichnet eine 64×64-Kachel im NeXTSTEP-Look
+der Dock-Kacheln von wmaker-wl (hell abgeschrägter Rahmen mit Verlauf, wie bei Window Maker und
+wl-krb) mit eingelassenen hellgrauen Feldern, schwarzer Schrift und einem Balken in einer Rinne:
 
 ```
- SAT 03        Wochentag und Tag
- 08:20         Zeit in Sieben-Segment-Anzeige, der Doppelpunkt blinkt
- OCT      PM   Monat (oder --label), AM/PM im 12-Stunden-Modus
+ Sat 3         Wochentag und Tag (grau)
+ 08:20         Zeit, fett; der Doppelpunkt blinkt
+ Oct      PM   Monat (oder --label), AM/PM im 12-Stunden-Modus
  ######        Balken, der sich über die Minute füllt
 ```
 
@@ -21,14 +21,15 @@ nur, wenn sich etwas ändert; es gibt genau einen Buffer-Pool mit zwei Buffern f
 ## Performance
 
 - Schläft in `poll(2)` bis zur nächsten Sekunde (mit `--no-seconds` bis zur nächsten Minute); null Wakeups dazwischen.
-- Die aufwendigen antialiasierten Segmente werden nur einmal pro Minute gezeichnet. Jeder Sekunden-Frame ist
-  eine Kopie dieses Bildes (16 KB `memcpy`) plus Doppelpunkt und Balken: ein paar Rechtecke.
-- Kachel und LCD werden einmal beim ersten Frame gebaut und danach nur kopiert.
+- Die Schrift (FreeType, antialiasiert) wird nur einmal pro Minute gezeichnet. Jeder Sekunden-Frame ist
+  eine Kopie dieses Bildes (16 KB `memcpy`) plus Doppelpunkt und Balken.
+- Kachel und Felder werden einmal beim ersten Frame gebaut und danach nur kopiert.
 - Single-threaded, im Release gestrippt. Am kleinsten/schnellsten: `zig build -Doptimize=ReleaseSmall`.
 
 ## Bauen
 
-Braucht Zig **0.16.0**, `libwayland-dev` und `wayland-protocols`.
+Braucht Zig **0.16.0**, `libwayland-dev`, `wayland-protocols` und `libfreetype-dev` (FreeType). Die Schrift
+(`data/font.ttf` und `data/font-regular.ttf`, Ubuntu Bold/Regular, dieselben Dateien wie bei wl-krb) ist eingebaut.
 
 ```sh
 zig build                # zig-out/bin/wl-clock
