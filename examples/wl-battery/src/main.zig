@@ -24,7 +24,7 @@ test {
     _ = @import("battery.zig");
     _ = @import("draw.zig");
     _ = @import("face.zig");
-    _ = @import("icon.zig");
+    _ = @import("pictures.zig");
     _ = @import("text.zig");
     _ = @import("options.zig");
     _ = @import("scale.zig");
@@ -74,8 +74,7 @@ const State = struct {
     /// Read again now (click).
     force: bool = false,
     bat: battery.Info = .{},
-    alloc: std.mem.Allocator = undefined,
-    /// Font and the built-in pictures (set up in main).
+    /// The font (set up in main); the pictures are constants in the binary.
     assets: face.Assets = undefined,
     /// What the text field says (a click flips it) and where the charge turns amber / red.
     page: face.Page = .time,
@@ -105,13 +104,10 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    const gpa = init.gpa;
-
     var state: State = .{
         .reader = .{ .wanted = opts.battery },
         .verbose = opts.verbose,
         .interval_ms = @as(i64, opts.interval) * 1000,
-        .alloc = gpa,
         .page = opts.page,
         .warn = opts.warn,
         .crit = opts.crit,
@@ -120,8 +116,7 @@ pub fn main(init: std.process.Init) !void {
         std.log.err("cannot set up the built-in font: {t}", .{err});
         return err;
     };
-    defer state.assets.deinit(gpa);
-    state.assets.loadPictures(gpa) catch |err| std.log.warn("data/battery.png or data/charging.png is not a usable PNG: {t} (no picture)", .{err});
+    defer state.assets.deinit();
 
     // No compositor needed: draw one frame to a file. Handy for a preview
     // and for the screenshot in the README.
@@ -129,8 +124,8 @@ pub fn main(init: std.process.Init) !void {
         var px: face.Pixels = undefined;
         var reader: sysfs.Reader = .{ .wanted = opts.battery };
         const cv = face.Canvas.init(&px, opts.size);
-        state.assets.prepare(gpa, cv.m);
-        face.render(cv, &state.assets, .{ .info = reader.read(), .page = opts.page, .warn = opts.warn, .crit = opts.crit });
+        const info: battery.Info = if (opts.demo) |d| d.info() else reader.read();
+        face.render(cv, &state.assets, .{ .info = info, .page = opts.page, .warn = opts.warn, .crit = opts.crit });
         writePpm(path, cv.s.px, @intCast(cv.m.side)) catch |err| {
             std.debug.print("wl-battery: cannot write {s}: {t}\n", .{ path, err });
             std.process.exit(1);
@@ -183,8 +178,8 @@ pub fn main(init: std.process.Init) !void {
 
     // ---- the tag that makes this a DockApp -----------------------
 
-    const app_id = try std.fmt.allocPrintSentinel(gpa, "dockapp:{s}", .{opts.name}, 0);
-    defer gpa.free(app_id);
+    var app_id_buf: [8 + options.max_name + 1]u8 = undefined; // "dockapp:" + name + NUL
+    const app_id = try std.fmt.bufPrintZ(&app_id_buf, "dockapp:{s}", .{opts.name});
     toplevel.setAppId(app_id.ptr);
     toplevel.setTitle("Battery");
     // No min/max size: a DockApp without a size hint is proposed one whole
@@ -301,7 +296,6 @@ fn redrawIfNeeded(state: *State) void {
     // is laid out for that size, nothing is stretched afterwards.
     const side: usize = @intCast(state.side);
     const cv = face.Canvas.init(state.pixels[idx * side * side ..][0 .. side * side], state.side);
-    state.assets.prepare(state.alloc, cv.m);
     face.render(cv, &state.assets, view);
 
     state.surface.attach(state.bufs[idx].buffer, 0, 0);
@@ -319,6 +313,8 @@ fn redrawIfNeeded(state: *State) void {
 // ----------------------------------------------------------------------------
 // Buffers: one memfd, one pool, two wl_buffers. They are `side` x `side`, the
 // side wmaker-wl proposes (its `dock_size`), and are made again when it changes.
+// The format is xrgb8888: the tile is opaque, so the compositor can copy it
+// without blending (and the unused alpha byte costs nothing: same size).
 // ----------------------------------------------------------------------------
 
 fn freeBuffers(state: *State) void {
@@ -357,7 +353,7 @@ fn ensureBuffers(state: *State) !void {
     errdefer for (state.bufs[0..made]) |b| b.buffer.destroy();
     for (&state.bufs, 0..) |*b, i| {
         b.* = .{
-            .buffer = try pool.createBuffer(@intCast(i * one), state.side, state.side, stride, .argb8888),
+            .buffer = try pool.createBuffer(@intCast(i * one), state.side, state.side, stride, .xrgb8888),
         };
         made += 1;
         b.buffer.setListener(*Buf, bufferListener, b);

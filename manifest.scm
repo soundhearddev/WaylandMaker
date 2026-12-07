@@ -11,6 +11,10 @@
 ;; the `zlua` dependency, so there is no Lua package here. wmaker-wl is a
 ;; compositor on wlroots 0.20: check that the Guix wlroots is that version.
 ;; harfbuzz is only a header path for pango (build.zig adds it).
+;;
+;; The RDP service (`zig build -Drdp=true`, docs/RDP.md) needs FreeRDP 3 (with
+;; WinPR) and OpenSSL 3: `freerdp` and `openssl` below. wayland-scanner comes
+;; with `wayland`. Check `guix show freerdp`: it has to be 3.x.
 (specifications->manifest
  '("zig"
    "pkg-config"
@@ -22,4 +26,6 @@
    "cairo"
    "pango"
    "glib"
-   "harfbuzz"))
+   "harfbuzz"
+   "freerdp"
+   "openssl"))

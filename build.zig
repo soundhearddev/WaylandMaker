@@ -274,6 +274,10 @@ pub fn build(b: *std.Build) void {
     // daemons (waybar, fuzzel, wofi, tofi, swaybg, mako, ...) are layer-shell
     // clients. Vendored from wlr-protocols.
     scanner.addCustomProtocol(b.path("protocol/wlr-layer-shell-unstable-v1.xml"));
+    // Input of a remote session (RDP, rdp.zig): the zig-wlroots bindings of
+    // the virtual pointer and keyboard managers name these types.
+    scanner.addCustomProtocol(b.path("protocol/wlr-virtual-pointer-unstable-v1.xml"));
+    scanner.addCustomProtocol(b.path("protocol/virtual-keyboard-unstable-v1.xml"));
 
     scanner.generate("wl_compositor", 6);
     scanner.generate("wl_subcompositor", 1);
@@ -296,6 +300,8 @@ pub fn build(b: *std.Build) void {
     scanner.generate("ext_image_copy_capture_manager_v1", 1);
     scanner.generate("zwp_pointer_constraints_v1", 1);
     scanner.generate("ext_session_lock_manager_v1", 1);
+    scanner.generate("zwlr_virtual_pointer_manager_v1", 2);
+    scanner.generate("zwp_virtual_keyboard_manager_v1", 1);
 
     scanner.generate(
         "wp_color_manager_v1",
@@ -350,6 +356,14 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(exe);
     installSession(b);
+
+    // The RDP helper is C against FreeRDP 3, which not every machine has:
+    // it is built only on request (`zig build -Drdp=true`). wmaker-wl itself
+    // always has the RDP hooks; without the helper `rdp_toggle` says so in
+    // the log.
+    if (b.option(bool, "rdp", "also build wmaker-rdp, the RDP service (needs FreeRDP 3, OpenSSL 3, wayland-scanner)") orelse false) {
+        b.installArtifact(addRdpHelper(b, target, optimize));
+    }
 
     const probe = addCompositor(
         b,
@@ -577,4 +591,56 @@ fn addCompositor(
         .use_llvm = use_llvm,
         .use_lld = use_llvm,
     });
+}
+
+/// wayland-scanner: the client header and the protocol code of `xml`, added
+/// to `module`. `base` is the file name without `.xml` (the header's name).
+fn scanProtocol(b: *std.Build, module: *std.Build.Module, xml: std.Build.LazyPath, base: []const u8) void {
+    const code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
+    code.addFileArg(xml);
+    const c_file = code.addOutputFileArg(b.fmt("{s}-protocol.c", .{base}));
+    const header = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
+    header.addFileArg(xml);
+    const h_file = header.addOutputFileArg(b.fmt("{s}-client-protocol.h", .{base}));
+    module.addCSourceFile(.{ .file = c_file, .flags = &.{} });
+    module.addIncludePath(h_file.dirname());
+}
+
+/// wmaker-rdp: src/rdp/wmaker-rdp.c, see docs/RDP.md.
+fn addRdpHelper(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Step.Compile {
+    const module = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    module.addCSourceFile(.{
+        .file = b.path("src/rdp/wmaker-rdp.c"),
+        .flags = &.{ "-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter" },
+    });
+    noFortify(module);
+
+    // Protocols: the staging ones come from wayland-protocols, the two for
+    // input are vendored (the compositor side uses the same files).
+    const pc = std.mem.trim(u8, b.run(&.{ "pkg-config", "--variable=pkgdatadir", "wayland-protocols" }), " \n\r");
+    const sys = struct {
+        fn xml(bld: *std.Build, dir: []const u8, rel: []const u8) std.Build.LazyPath {
+            return .{ .cwd_relative = bld.fmt("{s}/{s}", .{ dir, rel }) };
+        }
+    }.xml;
+    scanProtocol(b, module, sys(b, pc, "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml"), "ext-foreign-toplevel-list-v1");
+    scanProtocol(b, module, sys(b, pc, "staging/ext-image-capture-source/ext-image-capture-source-v1.xml"), "ext-image-capture-source-v1");
+    scanProtocol(b, module, sys(b, pc, "staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml"), "ext-image-copy-capture-v1");
+    scanProtocol(b, module, b.path("protocol/wlr-virtual-pointer-unstable-v1.xml"), "wlr-virtual-pointer-unstable-v1");
+    scanProtocol(b, module, b.path("protocol/virtual-keyboard-unstable-v1.xml"), "virtual-keyboard-unstable-v1");
+
+    const libs = [_][]const u8{ "wayland-client", "xkbcommon", "openssl", "freerdp3", "freerdp-server3", "winpr3" };
+    for (libs) |name| {
+        module.linkSystemLibrary(name, .{ .use_pkg_config = .force });
+    }
+
+    return b.addExecutable(.{ .name = "wmaker-rdp", .root_module = module });
 }

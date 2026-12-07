@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 
 const std = @import("std");
+const battery = @import("battery.zig");
 const face = @import("face.zig");
 const scale = @import("scale.zig");
 
@@ -24,6 +25,9 @@ pub const usage =
     \\                       Wayland connection needed
     \\      --size PX        with --snapshot: draw the picture at PX x PX (16..256, default 64)
     \\      --page NAME      with --snapshot: time, power, voltage or health (default: time)
+    \\      --percent PCT    with --snapshot: show a made-up battery at PCT percent (0..100)
+    \\      --status NAME    with --snapshot: made-up battery state: discharging (default),
+    \\                       charging, full or idle (alone, it shows 50 %)
     \\  -h, --help           show this text
     \\
     \\A left click on the tile reads the battery again and flips the text field:
@@ -43,6 +47,27 @@ pub const Options = struct {
     page: face.Page = .time,
     warn: u8 = 20,
     crit: u8 = 10,
+    /// With --snapshot: a made-up battery instead of the real one, to see every picture.
+    demo: ?Demo = null,
+};
+
+/// --percent / --status: what a snapshot shows instead of /sys/class/power_supply.
+pub const Demo = struct {
+    percent: u8 = 50,
+    status: battery.Status = .discharging,
+
+    pub fn info(d: Demo) battery.Info {
+        return .{
+            .present = true,
+            .ac = d.status != .discharging,
+            .status = d.status,
+            .percent = d.percent,
+            .power_mw = 12_300,
+            .minutes = if (d.status == .discharging or d.status == .charging) 83 else null,
+            .voltage_mv = 12_100,
+            .health = 94,
+        };
+    }
 };
 
 pub const Error = error{
@@ -91,6 +116,26 @@ pub fn parse(it: anytype) Error!Options {
             const n = std.fmt.parseInt(u16, v, 10) catch return error.InvalidValue;
             if (n < scale.min_side or n > scale.max_side) return error.InvalidValue;
             o.size = n;
+        } else if (try value(arg, "", "--percent", it)) |v| {
+            const n = std.fmt.parseInt(u8, v, 10) catch return error.InvalidValue;
+            if (n > 100) return error.InvalidValue;
+            var d = o.demo orelse Demo{};
+            d.percent = n;
+            o.demo = d;
+        } else if (try value(arg, "", "--status", it)) |v| {
+            const st: battery.Status = if (std.mem.eql(u8, v, "charging"))
+                .charging
+            else if (std.mem.eql(u8, v, "discharging"))
+                .discharging
+            else if (std.mem.eql(u8, v, "full"))
+                .full
+            else if (std.mem.eql(u8, v, "idle"))
+                .idle
+            else
+                return error.InvalidValue;
+            var d = o.demo orelse Demo{};
+            d.status = st;
+            o.demo = d;
         } else if (try value(arg, "", "--snapshot", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.snapshot = v;
@@ -244,4 +289,22 @@ test "--warn, --crit and --page" {
     try std.testing.expectEqual(@as(u8, 5), (try run(&.{ "-w", "5" })).crit);
     try std.testing.expectError(error.InvalidValue, run(&.{ "--page", "nope" }));
     try std.testing.expectError(error.MissingValue, run(&.{"-c"}));
+}
+
+test "--percent and --status make a demo battery" {
+    try std.testing.expect((try run(&.{})).demo == null);
+    const a = (try run(&.{ "--percent", "73" })).demo.?;
+    try std.testing.expectEqual(@as(u8, 73), a.percent);
+    try std.testing.expectEqual(battery.Status.discharging, a.status);
+    const b = (try run(&.{ "--status=charging", "--percent=5" })).demo.?;
+    try std.testing.expectEqual(@as(u8, 5), b.percent);
+    try std.testing.expectEqual(battery.Status.charging, b.status);
+    try std.testing.expectEqual(@as(u8, 50), (try run(&.{ "--status", "full" })).demo.?.percent);
+    const i = b.info();
+    try std.testing.expect(i.present and i.ac and i.minutes != null);
+    try std.testing.expect((Demo{ .status = .full }).info().ac);
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--percent", "101" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--percent", "x" }));
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--status", "burning" }));
+    try std.testing.expectError(error.MissingValue, run(&.{"--status"}));
 }

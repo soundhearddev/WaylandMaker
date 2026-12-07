@@ -31,6 +31,11 @@ Then pick WaylandMaker in the login manager, or run `wmaker-wl-session` from a T
 
 Nix and Scheme files are provided for Nix and Guix users.
 
+## Remote desktop (RDP, prototype)
+
+An optional RDP service (`zig build -Drdp=true`, needs FreeRDP 3), toggled with `rdp = true` or the
+`rdp_toggle` command. See [docs/RDP.md](docs/RDP.md).
+
 ## Configuration
 
 The config is a Lua script: `$XDG_CONFIG_HOME/wmaker-wl/config.lua`, else

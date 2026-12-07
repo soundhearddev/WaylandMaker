@@ -52,6 +52,9 @@ const privileged = [_][]const u8{
     "ext_idle_notifier_v1",
     "wp_security_context_manager_v1",
     "zwlr_layer_shell_v1",
+    // Typing and pointing for a remote session (wmaker-rdp): never for a sandbox.
+    "zwp_virtual_keyboard_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
 };
 
 fn isPrivileged(name: []const u8) bool {

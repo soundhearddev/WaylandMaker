@@ -89,7 +89,7 @@ pub const Font = struct {
                 var rx: i32 = 0;
                 while (rx < cols) : (rx += 1) {
                     const a = bm.buffer[@intCast(ry * bm.pitch + rx)];
-                    if (a != 0) dr.blend(s, gx + rx, gy + ry, color, @as(f32, @floatFromInt(a)) / 255.0);
+                    if (a != 0) dr.blendA8(s, gx + rx, gy + ry, color, a);
                 }
             }
             pen += @intCast(g.*.advance.x >> 6);
@@ -141,8 +141,9 @@ test "the built-in font has every character the tile can show" {
     var f = try Font.open();
     defer f.close();
     f.setSize(13);
-    // Every string the tile can show.
-    for ([_][]const u8{ "0123456789:%.", " W V h", "no battery", "full", "AC", "—" }) |s| {
+    // Every string the tile can show (face.zig). The font is a subset of Ubuntu Bold
+    // (printable ASCII, em dash, ellipsis): a character missing from it shows as a box.
+    for ([_][]const u8{ "0123456789:%.", " W V h", "no battery", "full", "AC", "idle", "charging", "cap 94%", "?", "—", "…" }) |s| {
         var it = codepoints(s);
         while (it.next()) |cp| try std.testing.expect(c.FT_Get_Char_Index(f.face, cp) != 0);
     }

@@ -59,6 +59,7 @@ pub const simple = [_][]const u8{
     "menu_root",
     "menu_windows",
     "blank_screen",
+    "rdp_toggle",
     "minimize",
     "restore",
     "show_all",

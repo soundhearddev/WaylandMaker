@@ -43,12 +43,21 @@ pub fn blend(s: Surface, x: i32, y: i32, color: u32, coverage: f32) void {
     if (s.at(x, y)) |i| s.px[i] = mix(s.px[i], color, coverage);
 }
 
-/// A straight-alpha ARGB pixel over the surface.
-pub fn blendArgb(s: Surface, x: i32, y: i32, argb: u32) void {
-    const a = argb >> 24;
-    if (a == 0) return;
-    if (a == 255) return put(s, x, y, argb | 0xff000000);
-    blend(s, x, y, argb, @as(f32, @floatFromInt(a)) / 255.0);
+/// `color` (opaque) over the pixel, `a` 0..255 coverage, integer arithmetic:
+/// what the text uses (a glyph is a few hundred of these per frame).
+pub fn blendA8(s: Surface, x: i32, y: i32, color: u32, a: u8) void {
+    const i = s.at(x, y) orelse return;
+    const cov: u32 = a;
+    const inv = 255 - cov;
+    const d = s.px[i];
+    var out: u32 = 0xff000000;
+    inline for (.{ 0, 8, 16 }) |shift| {
+        const sh: u5 = shift;
+        const v = ((color >> sh) & 0xff) * cov + ((d >> sh) & 0xff) * inv;
+        const t = v + 128;
+        out |= ((t + (t >> 8)) >> 8) << sh;
+    }
+    s.px[i] = out;
 }
 
 pub fn fillRect(s: Surface, x: i32, y: i32, w: i32, h: i32, color: u32) void {
@@ -183,6 +192,20 @@ test "mix" {
     try std.testing.expectEqual(@as(u32, 0xffffffff), mix(0xff000000, 0xffffffff, 1));
     try std.testing.expectEqual(@as(u32, 0xff808080), mix(0xff000000, 0xffffffff, 0.5));
     try std.testing.expectEqual(@as(u32, 0xffffffff), mix(0xff000000, 0xffffffff, 3));
+}
+
+test "blendA8: 0 keeps, 255 replaces, the middle mixes, off-surface is ignored" {
+    var buf: [4]u32 = @splat(0xff000000);
+    const s = Surface.init(&buf, 2, 2);
+    blendA8(s, 0, 0, 0xffffffff, 0);
+    try std.testing.expectEqual(@as(u32, 0xff000000), buf[0]);
+    blendA8(s, 1, 0, 0xff123456, 255);
+    try std.testing.expectEqual(@as(u32, 0xff123456), buf[1]);
+    blendA8(s, 0, 1, 0xffffffff, 128);
+    try std.testing.expectEqual(@as(u32, 0xff808080), buf[2]);
+    blendA8(s, -1, 0, 0xffffffff, 255);
+    blendA8(s, 2, 2, 0xffffffff, 255);
+    try std.testing.expectEqual(@as(u32, 0xff000000), buf[3]);
 }
 
 test "fillRect clips instead of overflowing" {

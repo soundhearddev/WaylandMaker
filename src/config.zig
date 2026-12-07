@@ -410,6 +410,19 @@ pub const Config = struct {
     /// daemons find the compositor.
     import_environment: bool = true,
 
+    // ---- remote desktop (RDP) --------------------------------------------
+    /// Start the RDP service (wmaker-rdp, see rdp.zig) with the session. The
+    /// `rdp_toggle` command switches it on and off while the session runs.
+    /// Off by default: a login (`wmaker-rdp --add-user NAME`) has to exist first.
+    rdp: bool = false,
+    /// TCP port of the RDP service (the Windows default is 3389).
+    rdp_port: u32 = 3389,
+    /// Address the RDP service listens on. 127.0.0.1: only this machine
+    /// (reach it through an SSH tunnel); 0.0.0.0 or a LAN address: the network.
+    rdp_address: [:0]const u8 = "127.0.0.1",
+    /// The output the remote side sees ("DP-1", "eDP-1", ...); empty: the first.
+    rdp_output: [:0]const u8 = "",
+
     // ---- key bindings ---------------------------------------------------
     binds: []const Bind = &.{},
 
@@ -1482,6 +1495,7 @@ const special_options = [_][]const u8{
     "width_presets",    "workspace_names",  "bind_layout",          "mouse_mod",
     "spawn_at_startup", "environment",      "anim_window_movement", "anim_window_open",
     "keyboard_layout",  "keyboard_variant", "keyboard_model",       "keyboard_options",
+    "rdp_address",      "rdp_output",
 };
 
 const Kind = enum { integer, fraction, colour, boolean, enumeration, font, command, special };
@@ -1543,6 +1557,7 @@ fn intRange(comptime name: []const u8) struct { min: i64, max: i64 } {
     if (comptime std.mem.eql(u8, name, "workspace_count")) return .{ .min = 1, .max = max_workspaces };
     if (comptime std.mem.eql(u8, name, "monitor_settle_ms")) return .{ .min = 0, .max = 10_000 };
     if (comptime std.mem.eql(u8, name, "blank_after")) return .{ .min = 0, .max = max_blank_after_s };
+    if (comptime std.mem.eql(u8, name, "rdp_port")) return .{ .min = 1, .max = 65535 };
     if (comptime std.mem.eql(u8, name, "accel_speed")) return .{ .min = -100, .max = 100 };
     return .{ .min = 0, .max = max_pixels };
 }
@@ -1742,6 +1757,21 @@ fn applySpecial(ctx: *Ctx, key: []const u8) ParseError!void {
         }
     }
 
+    // Where the RDP service listens (a host name or address, no spaces or
+    // control characters: it becomes one argument of wmaker-rdp) and which
+    // output it shows (a connector name; empty: the first).
+    if (eql(u8, key, "rdp_address") or eql(u8, key, "rdp_output")) {
+        const s = lua.toSlice(L, -1) orelse return error.Invalid;
+        const is_address = eql(u8, key, "rdp_address");
+        if (s.len > 255 or (is_address and s.len == 0)) return error.Invalid;
+        for (s) |ch| {
+            const plain = std.ascii.isAlphanumeric(ch) or ch == '.' or ch == ':' or ch == '-' or ch == '_';
+            if (!plain) return error.Invalid;
+        }
+        if (is_address) cfg.rdp_address = a.dupeZ(u8, s) catch return error.OutOfMemory else cfg.rdp_output = a.dupeZ(u8, s) catch return error.OutOfMemory;
+        return;
+    }
+
     return error.UnknownKey;
 }
 
@@ -1845,7 +1875,7 @@ fn pushSpecial(ctx: *Ctx, comptime name: []const u8) std.mem.Allocator.Error!boo
     } else if (comptime std.mem.eql(u8, name, "mouse_mod")) {
         var buf: [48]u8 = undefined;
         lua.pushString(L, modsText(&buf, cfg.mouse_mod));
-    } else if (comptime std.mem.startsWith(u8, name, "keyboard_")) {
+    } else if (comptime std.mem.startsWith(u8, name, "keyboard_") or std.mem.startsWith(u8, name, "rdp_")) {
         lua.pushString(L, @field(cfg, name));
     } else return false;
     return true;

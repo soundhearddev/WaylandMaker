@@ -14,6 +14,9 @@ let
     pango
     glib
     harfbuzz
+    # wmaker-rdp (zig build -Drdp=true)
+    freerdp
+    openssl
   ];
 in
 pkgs.mkShell {

@@ -3,7 +3,7 @@
 const std = @import("std");
 const battery = @import("battery.zig");
 const draw = @import("draw.zig");
-const icon = @import("icon.zig");
+const pictures = @import("pictures.zig");
 const scale = @import("scale.zig");
 const text = @import("text.zig");
 
@@ -129,6 +129,26 @@ fn levelOf(v: View) Level {
     return .normal;
 }
 
+/// From this charge on the picture is the full / the "good" one; below it come
+/// the "low" one and, at --warn and --crit, the "caution" and the "empty" one.
+const full_from = 85;
+const good_from = 55;
+
+/// Which of the baked pictures shows this state: no battery has its own, the
+/// others follow the charge like a gauge. (The bolt is drawn next to it, see
+/// `render`.)
+pub fn pictureFor(v: View) pictures.Pic {
+    const i = v.info;
+    if (!i.present) return .none;
+    if (i.status == .full) return .full;
+    const pct = @min(i.percent, 100);
+    if (pct >= full_from) return .full;
+    if (pct >= good_from) return .good;
+    if (pct > v.warn) return .low;
+    if (pct > v.crit) return .caution;
+    return .empty;
+}
+
 const str_max = 14;
 const Str = [str_max]u8;
 
@@ -152,6 +172,8 @@ pub const Key = struct {
     status: battery.Status,
     pct: u8,
     level: Level,
+    /// The battery picture (it follows the charge, so it only changes with `pct`).
+    pic: pictures.Pic,
     page: Page,
     /// The field's text (centred).
     a: Str = @splat(0),
@@ -185,6 +207,7 @@ pub fn key(v: View) Key {
         .status = i.status,
         .pct = if (i.present) @min(i.percent, 100) else 0,
         .level = levelOf(v),
+        .pic = pictureFor(v),
         .page = v.page,
     };
     switch (v.page) {
@@ -221,92 +244,52 @@ fn levelColor(l: Level) u32 {
 }
 
 // ----------------------------------------------------------------------------
-// Pictures and font
+// Font and pictures
 // ----------------------------------------------------------------------------
 
-/// A built-in PNG, scaled (area average) to the box of the current tile size.
-pub const Picture = struct {
-    img: ?icon.Image = null,
-    px: []u32 = &.{},
-    w: usize = 0,
-    h: usize = 0,
-
-    pub fn deinit(p: *Picture, alloc: std.mem.Allocator) void {
-        if (p.img) |i| i.deinit(alloc);
-        if (p.px.len > 0) alloc.free(p.px);
-        p.* = .{};
-    }
-
-    pub fn load(p: *Picture, alloc: std.mem.Allocator, data: []const u8) !void {
-        p.img = try icon.loadMemory(alloc, data);
-    }
-
-    /// Scale to fit `bw` x `bh`, keeping the proportions.
-    fn fit(p: *Picture, alloc: std.mem.Allocator, bw: usize, bh: usize) void {
-        const img = p.img orelse return;
-        const sz = icon.fitSize(img.w, img.h, @max(bw, 1), @max(bh, 1));
-        const scaled = icon.scaleTo(alloc, img, sz[0], sz[1]) catch return;
-        if (p.px.len > 0) alloc.free(p.px);
-        p.px = scaled;
-        p.w = sz[0];
-        p.h = sz[1];
-    }
-};
-
-/// Font and pictures; made once, the pictures scaled again only when the tile size changes.
+/// What a frame needs besides the key: the font. (The pictures are constants
+/// in the binary, see pictures.zig.)
 pub const Assets = struct {
     font: text.Font,
-    bat: Picture = .{},
-    bolt: Picture = .{},
-    side: i32 = 0,
 
     pub fn open() text.Font.Error!Assets {
         return .{ .font = try text.Font.open() };
     }
 
-    /// The built-in PNGs. A picture that cannot be decoded is simply left out.
-    pub fn loadPictures(a: *Assets, alloc: std.mem.Allocator) !void {
-        a.side = 0;
-        var first: ?anyerror = null;
-        a.bat.load(alloc, @embedFile("battery_png")) catch |e| {
-            first = e;
-        };
-        a.bolt.load(alloc, @embedFile("charging_png")) catch |e| {
-            first = first orelse e;
-        };
-        if (first) |e| return e;
-    }
-
-    pub fn deinit(a: *Assets, alloc: std.mem.Allocator) void {
-        a.bat.deinit(alloc);
-        a.bolt.deinit(alloc);
+    pub fn deinit(a: *Assets) void {
         a.font.close();
-    }
-
-    /// Scale the pictures for tile size `m.side` (only when that changed).
-    pub fn prepare(a: *Assets, alloc: std.mem.Allocator, m: scale.Metrics) void {
-        if (a.side == m.side) return;
-        const box = layout(m).pic;
-        a.bat.fit(alloc, @intCast(@max(box.w, 1)), @intCast(@max(box.h, 1)));
-        // The charging mark sits on the picture: as high as it, a little over half as wide.
-        const bw: usize = if (a.bat.w > 0) a.bat.w else @intCast(@max(box.w, 1));
-        const bh: usize = if (a.bat.h > 0) a.bat.h else @intCast(@max(box.h, 1));
-        a.bolt.fit(alloc, @max(bw * 3 / 5, 1), @max(bh, 1));
-        a.side = m.side;
     }
 };
 
-fn drawPicture(cv: Canvas, box: scale.Box, pic: *const Picture, opacity: f32) void {
-    if (pic.px.len == 0) return;
-    const x0 = box.x + @divFloor(box.w - @as(i32, @intCast(pic.w)), 2);
-    const y0 = box.y + @divFloor(box.h - @as(i32, @intCast(pic.h)), 2);
-    for (0..pic.h) |y| {
-        for (0..pic.w) |x| {
-            var p = pic.px[y * pic.w + x];
-            if (opacity < 1) p = (p & 0x00ffffff) | (@as(u32, @intFromFloat(@as(f32, @floatFromInt(p >> 24)) * opacity)) << 24);
-            draw.blendArgb(cv.s, x0 + @as(i32, @intCast(x)), y0 + @as(i32, @intCast(y)), p);
-        }
+/// The battery picture, and next to it the bolt while charging, as one group
+/// centred in `box`: both as high as the box allows, side by side, so the
+/// charge stays readable while the battery charges.
+fn drawPictures(cv: Canvas, box: scale.Box, k: Key) void {
+    const bw: usize = @intCast(@max(box.w, 1));
+    const bh: usize = @intCast(@max(box.h, 1));
+    const img = pictures.get(k.pic);
+
+    if (!(k.present and k.status == .charging)) {
+        const sz = pictures.fitSize(img.w, img.h, bw, bh);
+        pictures.blit(cv.s, img, box.x + @divFloor(box.w - @as(i32, @intCast(sz[0])), 2), box.y + @divFloor(box.h - @as(i32, @intCast(sz[1])), 2), sz[0], sz[1]);
+        return;
     }
+
+    const bolt = pictures.get(.charging);
+    const gap: usize = @intCast(cv.m.stroke(2));
+    // The tallest height at which both pictures and the gap still fit the width.
+    var h = bh;
+    var cw: usize = 1;
+    var tw: usize = 1;
+    while (true) : (h -= 1) {
+        cw = @max(1, img.w * h / img.h);
+        tw = @max(1, bolt.w * h / bolt.h);
+        if (cw + gap + tw <= bw or h <= 1) break;
+    }
+    const x0 = box.x + @divFloor(box.w - @as(i32, @intCast(cw + gap + tw)), 2);
+    const y0 = box.y + @divFloor(box.h - @as(i32, @intCast(h)), 2);
+    pictures.blit(cv.s, img, x0, y0, cw, h);
+    pictures.blit(cv.s, bolt, x0 + @as(i32, @intCast(cw + gap)), y0, tw, h);
 }
 
 // ----------------------------------------------------------------------------
@@ -358,7 +341,6 @@ fn fitFont(f: *text.Font, px_start: i32, s: []const u8, room: i32, max_h: i32) v
     }
 }
 
-/// Call `Assets.prepare` for this canvas first (the pictures are scaled there).
 pub fn render(cv: Canvas, a: *Assets, v: View) void {
     const m = cv.m;
     const lay = layout(m);
@@ -368,9 +350,8 @@ pub fn render(cv: Canvas, a: *Assets, v: View) void {
 
     @memcpy(cv.s.px, background(cv));
 
-    // The picture, dimmed without a battery; the charging mark on top of it.
-    drawPicture(cv, lay.pic, &a.bat, if (k.present) 1.0 else 0.45);
-    if (k.present and k.status == .charging) drawPicture(cv, lay.pic, &a.bolt, 1.0);
+    // The picture for the charge (or for "no battery"), the bolt beside it while charging.
+    drawPictures(cv, lay.pic, k);
 
     // The percentage: big figures and a smaller %, on one baseline, centred in its box.
     {
@@ -431,15 +412,12 @@ const Px64 = [64 * 64]u32;
 const Fixture = struct {
     assets: Assets,
 
-    fn init(m: scale.Metrics) !Fixture {
-        var fx: Fixture = .{ .assets = try Assets.open() };
-        try fx.assets.loadPictures(std.testing.allocator);
-        fx.assets.prepare(std.testing.allocator, m);
-        return fx;
+    fn init() !Fixture {
+        return .{ .assets = try Assets.open() };
     }
 
     fn deinit(fx: *Fixture) void {
-        fx.assets.deinit(std.testing.allocator);
+        fx.assets.deinit();
     }
 };
 
@@ -489,6 +467,29 @@ test "level: amber and red only while not charging" {
     try std.testing.expectEqual(Level.warn, levelOf(.{ .info = info(30, .discharging), .warn = 30 }));
 }
 
+test "pictureFor: the picture follows the charge, --warn and --crit move the low end" {
+    const P = pictures.Pic;
+    try std.testing.expectEqual(P.none, pictureFor(.{}));
+    try std.testing.expectEqual(P.full, pictureFor(.{ .info = info(100, .full) }));
+    try std.testing.expectEqual(P.full, pictureFor(.{ .info = info(60, .full) })); // the status says full
+    try std.testing.expectEqual(P.full, pictureFor(.{ .info = info(85, .discharging) }));
+    try std.testing.expectEqual(P.good, pictureFor(.{ .info = info(84, .discharging) }));
+    try std.testing.expectEqual(P.good, pictureFor(.{ .info = info(55, .discharging) }));
+    try std.testing.expectEqual(P.low, pictureFor(.{ .info = info(54, .discharging) }));
+    try std.testing.expectEqual(P.low, pictureFor(.{ .info = info(21, .discharging) }));
+    try std.testing.expectEqual(P.caution, pictureFor(.{ .info = info(20, .discharging) }));
+    try std.testing.expectEqual(P.caution, pictureFor(.{ .info = info(11, .discharging) }));
+    try std.testing.expectEqual(P.empty, pictureFor(.{ .info = info(10, .discharging) }));
+    try std.testing.expectEqual(P.empty, pictureFor(.{ .info = info(0, .discharging) }));
+    // Charging shows the level as well (the bolt is added by render).
+    try std.testing.expectEqual(P.empty, pictureFor(.{ .info = info(3, .charging) }));
+    try std.testing.expectEqual(P.good, pictureFor(.{ .info = info(70, .charging) }));
+    // Thresholds from the options; a nonsense reading (> 100 %) is full, not a crash.
+    try std.testing.expectEqual(P.caution, pictureFor(.{ .info = info(30, .discharging), .warn = 30, .crit = 5 }));
+    try std.testing.expectEqual(P.empty, pictureFor(.{ .info = info(30, .discharging), .warn = 40, .crit = 30 }));
+    try std.testing.expectEqual(P.full, pictureFor(.{ .info = .{ .present = true, .percent = 255 } }));
+}
+
 test "pages cycle" {
     try std.testing.expectEqual(Page.time, Page.time.next().next().next().next());
 }
@@ -496,7 +497,7 @@ test "pages cycle" {
 test "render: opaque, Dock bevel, recessed field" {
     var px: Px64 = undefined;
     const cv = Canvas.init(&px, 64);
-    var fx = try Fixture.init(cv.m);
+    var fx = try Fixture.init();
     defer fx.deinit();
     render(cv, &fx.assets, .{ .info = info(87, .discharging) });
     for (px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
@@ -507,7 +508,7 @@ test "render: opaque, Dock bevel, recessed field" {
 test "render: the bar follows the charge, in the colour of its level" {
     var px: Px64 = undefined;
     const cv = Canvas.init(&px, 64);
-    var fx = try Fixture.init(cv.m);
+    var fx = try Fixture.init();
     defer fx.deinit();
     render(cv, &fx.assets, .{ .info = info(50, .discharging) });
     try std.testing.expectEqual(col_bar, cv.s.get(bar_x + 10, bar_y + 2));
@@ -525,7 +526,7 @@ test "render: the bar follows the charge, in the colour of its level" {
 test "render: no battery leaves the bar empty and does not crash" {
     var px: Px64 = undefined;
     const cv = Canvas.init(&px, 64);
-    var fx = try Fixture.init(cv.m);
+    var fx = try Fixture.init();
     defer fx.deinit();
     render(cv, &fx.assets, .{});
     try std.testing.expectEqual(col_trough, cv.s.get(bar_x + 1, bar_y + 2));
@@ -533,10 +534,62 @@ test "render: no battery leaves the bar empty and does not crash" {
     render(cv, &fx.assets, .{ .info = .{ .present = true, .percent = 255, .health = 255 }, .page = .health });
 }
 
+test "render: every picture level looks different, and so does no battery" {
+    var fx = try Fixture.init();
+    defer fx.deinit();
+    const pcts = [_]u8{ 100, 70, 40, 15, 3 };
+    var frames: [pcts.len + 1]Px64 = undefined;
+    for (pcts, 0..) |pct, i| {
+        // Same text everywhere would hide a missing picture: only the picture area is compared.
+        render(Canvas.init(&frames[i], 64), &fx.assets, .{ .info = info(pct, .discharging) });
+    }
+    render(Canvas.init(&frames[pcts.len], 64), &fx.assets, .{});
+    const lay = layout(scale.Metrics.init(64));
+    for (0..frames.len) |i| {
+        for (i + 1..frames.len) |j| {
+            var differ = false;
+            var y: i32 = lay.pic.y;
+            while (y < lay.pic.y + lay.pic.h) : (y += 1) {
+                var x: i32 = lay.pic.x;
+                while (x < lay.pic.x + lay.pic.w) : (x += 1) {
+                    const o: usize = @intCast(y * 64 + x);
+                    if (frames[i][o] != frames[j][o]) differ = true;
+                }
+            }
+            try std.testing.expect(differ);
+        }
+    }
+}
+
+test "render: the bolt sits beside the picture and both stay inside the picture box" {
+    var fx = try Fixture.init();
+    defer fx.deinit();
+    var side: i32 = scale.min_side;
+    while (side <= scale.max_side) : (side += 9) {
+        var a: Pixels = undefined;
+        var b: Pixels = undefined;
+        const ca = Canvas.init(&a, side);
+        const cb = Canvas.init(&b, side);
+        render(ca, &fx.assets, .{ .info = info(60, .discharging) });
+        render(cb, &fx.assets, .{ .info = info(60, .charging) });
+        const lay = layout(ca.m);
+        // The bolt is drawn inside the picture box: charging changes pixels there.
+        var y: i32 = lay.pic.y;
+        var changed = false;
+        while (y < lay.pic.y + lay.pic.h) : (y += 1) {
+            var x: i32 = lay.pic.x;
+            while (x < lay.pic.x + lay.pic.w) : (x += 1) {
+                if (ca.s.get(x, y) != cb.s.get(x, y)) changed = true;
+            }
+        }
+        try std.testing.expect(changed);
+    }
+}
+
 test "render: charging, the page and the status each change the picture" {
     var a: Px64 = undefined;
     var b: Px64 = undefined;
-    var fx = try Fixture.init(scale.Metrics.init(64));
+    var fx = try Fixture.init();
     defer fx.deinit();
     render(Canvas.init(&a, 64), &fx.assets, .{ .info = info(60, .discharging) });
     render(Canvas.init(&b, 64), &fx.assets, .{ .info = info(60, .charging) });
@@ -550,12 +603,11 @@ test "render: charging, the page and the status each change the picture" {
 
 test "every tile size draws an opaque face inside its buffer" {
     var buf: Pixels = undefined;
-    var fx = try Fixture.init(scale.Metrics.init(64));
+    var fx = try Fixture.init();
     defer fx.deinit();
     var side: i32 = scale.min_side;
     while (side <= scale.max_side) : (side += 7) {
         const cv = Canvas.init(&buf, side);
-        fx.assets.prepare(std.testing.allocator, cv.m);
         for ([_]View{ .{ .info = info(87, .charging) }, .{ .info = info(100, .full), .page = .health }, .{} }) |v| {
             render(cv, &fx.assets, v);
             for (cv.s.px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);

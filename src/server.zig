@@ -39,6 +39,7 @@ const Power = @import("power.zig").Power;
 const Lock = @import("lock.zig").Lock;
 const MenuUi = @import("menu_scene.zig").MenuUi;
 const MiniUi = @import("mini_scene.zig").MiniUi;
+const Rdp = @import("rdp.zig").Rdp;
 
 pub const Server = struct {
     gpa: std.mem.Allocator,
@@ -78,6 +79,11 @@ pub const Server = struct {
     /// The root menu and the window list (menu_scene.zig).
     menu_ui: *MenuUi = undefined,
     mini_ui: *MiniUi = undefined,
+    /// The RDP service (wmaker-rdp) and the virtual devices it types and
+    /// points with (rdp.zig).
+    rdp: *Rdp = undefined,
+    vkbd_mgr: *wlr.VirtualKeyboardManagerV1 = undefined,
+    vptr_mgr: *wlr.VirtualPointerManagerV1 = undefined,
 
     /// wlr-layer-shell: one scene tree per layer (background, bottom, top,
     /// overlay). Background and bottom lie under the windows, top over the
@@ -124,6 +130,8 @@ pub const Server = struct {
     new_toplevel: wl.Listener(*wlr.XdgToplevel) = .init(onNewToplevel),
     new_popup: wl.Listener(*wlr.XdgPopup) = .init(onNewPopup),
     new_decoration: wl.Listener(*wlr.XdgToplevelDecorationV1) = .init(onNewDecoration),
+    new_virtual_keyboard: wl.Listener(*wlr.VirtualKeyboardV1) = .init(onNewVirtualKeyboard),
+    new_virtual_pointer: wl.Listener(*wlr.VirtualPointerManagerV1.event.NewPointer) = .init(onNewVirtualPointer),
     new_layer_surface: wl.Listener(*wlr.LayerSurfaceV1) = .init(onNewLayerSurface),
     layout_change: wl.Listener(*wlr.OutputLayout) = .init(onLayoutChange),
     /// The session became active or inactive (VT switch, suspend).
@@ -211,6 +219,13 @@ pub const Server = struct {
         _ = try wlr.SinglePixelBufferManagerV1.create(wl_server);
         _ = try wlr.XdgOutputManagerV1.create(wl_server, output_layout);
 
+        // Input from a remote session (wmaker-rdp). Both are privileged
+        // globals: sandboxed clients never see them (protocols.zig).
+        server.vkbd_mgr = try wlr.VirtualKeyboardManagerV1.create(wl_server);
+        server.vptr_mgr = try wlr.VirtualPointerManagerV1.create(wl_server);
+        server.rdp = try Rdp.create(server);
+        errdefer server.rdp.destroy();
+
         server.protocols = try Protocols.create(server);
         errdefer server.protocols.destroy();
         server.power = try Power.create(server);
@@ -243,6 +258,8 @@ pub const Server = struct {
         server.xdg_shell.events.new_toplevel.add(&server.new_toplevel);
         server.xdg_shell.events.new_popup.add(&server.new_popup);
         decoration.events.new_toplevel_decoration.add(&server.new_decoration);
+        server.vkbd_mgr.events.new_virtual_keyboard.add(&server.new_virtual_keyboard);
+        server.vptr_mgr.events.new_virtual_pointer.add(&server.new_virtual_pointer);
         server.seat.events.request_set_cursor.add(&server.request_set_cursor);
         server.seat.events.request_set_selection.add(&server.request_set_selection);
         server.seat.events.request_set_primary_selection.add(&server.request_set_primary);
@@ -268,6 +285,8 @@ pub const Server = struct {
         server.dock_hold_timer = null;
         if (server.startup_timer) |t| t.remove();
         server.startup_timer = null;
+        // The RDP helper is a client: it goes before the others.
+        server.rdp.destroy();
         server.wl_server.destroyClients();
 
         server.new_output.link.remove();
@@ -277,6 +296,8 @@ pub const Server = struct {
         server.new_toplevel.link.remove();
         server.new_popup.link.remove();
         server.new_decoration.link.remove();
+        server.new_virtual_keyboard.link.remove();
+        server.new_virtual_pointer.link.remove();
         server.new_layer_surface.link.remove();
         server.request_set_cursor.link.remove();
         server.request_set_selection.link.remove();
@@ -441,6 +462,11 @@ pub const Server = struct {
             server.wm.menu_request = null;
             server.menu_ui.openAtPointer(req);
         }
+        // The `rdp_toggle` command.
+        if (server.wm.rdp_request) {
+            server.wm.rdp_request = false;
+            server.rdp.toggle();
+        }
         // The `blank_screen` command.
         if (server.wm.blank_request) {
             server.wm.blank_request = false;
@@ -474,6 +500,7 @@ pub const Server = struct {
         }
         libinput.reconfigure(&server.pointers, &server.wm.cfg);
         server.power.configChanged();
+        server.rdp.configChanged();
     }
 
     /// Monitor changes wait for a quiet time before the rules apply: sleep
@@ -730,6 +757,37 @@ pub const Server = struct {
             .keyboard = server.keyboards.length() > 0,
             .touch = server.cursor.has_touch,
         });
+    }
+
+    fn updateCapabilities(server: *Server) void {
+        server.seat.setCapabilities(.{
+            .pointer = true,
+            .keyboard = server.keyboards.length() > 0,
+            .touch = server.cursor.has_touch,
+        });
+    }
+
+    /// A keyboard of a remote session. It goes through the same path as a
+    /// real one, so the binds of config.lua work from the remote side too.
+    fn onNewVirtualKeyboard(listener: *wl.Listener(*wlr.VirtualKeyboardV1), vk: *wlr.VirtualKeyboardV1) void {
+        const server: *Server = @fieldParentPtr("new_virtual_keyboard", listener);
+        Keyboard.create(server, &vk.keyboard.base) catch |err| {
+            log.err("cannot use the virtual keyboard: {t}", .{err});
+            return;
+        };
+        server.updateCapabilities();
+        log.info("virtual keyboard attached (remote session)", .{});
+    }
+
+    /// A pointer of a remote session. Its absolute motion covers the output
+    /// the client asked for, not the whole desk.
+    fn onNewVirtualPointer(listener: *wl.Listener(*wlr.VirtualPointerManagerV1.event.NewPointer), event: *wlr.VirtualPointerManagerV1.event.NewPointer) void {
+        const server: *Server = @fieldParentPtr("new_virtual_pointer", listener);
+        const device = &event.new_pointer.pointer.base;
+        server.cursor.attach(device);
+        if (event.suggested_output) |out| server.cursor.wlr_cursor.mapInputToOutput(device, out);
+        server.updateCapabilities();
+        log.info("virtual pointer attached (remote session)", .{});
     }
 
     fn onNewToplevel(listener: *wl.Listener(*wlr.XdgToplevel), toplevel: *wlr.XdgToplevel) void {

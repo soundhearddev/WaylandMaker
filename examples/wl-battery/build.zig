@@ -25,6 +25,40 @@ pub fn build(b: *std.Build) void {
     });
 
     // ---- executable ---------------------------------------------------
+    // ---- pictures: data/*.png -> constants, at build time ----------------------
+    // A small tool (runs on the build machine, needs libpng) decodes the PNGs,
+    // crops them and writes them as a Zig file. The program itself then has no
+    // PNG decoder and decodes nothing at run time. The order here is the order
+    // of `Pic` in src/pictures.zig; replace a PNG in data/ and rebuild.
+    const pictures = [_]struct { name: []const u8, file: []const u8 }{
+        .{ .name = "full", .file = "data/battery-full.png" },
+        .{ .name = "good", .file = "data/battery-good.png" },
+        .{ .name = "low", .file = "data/battery-low.png" },
+        .{ .name = "caution", .file = "data/battery-caution.png" },
+        .{ .name = "empty", .file = "data/battery-empty.png" },
+        .{ .name = "none", .file = "data/battery.png" }, // no battery
+        .{ .name = "charging", .file = "data/charging.png" }, // the bolt
+    };
+    const bake_module = b.createModule(.{
+        .root_source_file = b.path("tools/bake.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    });
+    bake_module.addCMacro("_FORTIFY_SOURCE", "0");
+    bake_module.linkSystemLibrary("libpng", .{});
+    const bake = b.addExecutable(.{
+        .name = "bake",
+        .root_module = bake_module,
+        .use_llvm = true,
+    });
+    const run_bake = b.addRunArtifact(bake);
+    const pictures_zig = run_bake.addOutputFileArg("pictures_data.zig");
+    for (pictures) |pic| {
+        run_bake.addArg(pic.name);
+        run_bake.addFileArg(b.path(pic.file));
+    }
+
     const exe_module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -38,11 +72,9 @@ pub fn build(b: *std.Build) void {
     exe_module.addImport("wayland", wayland_module);
     exe_module.linkSystemLibrary("wayland-client", .{});
     exe_module.linkSystemLibrary("freetype2", .{}); // the tile's text
-    exe_module.linkSystemLibrary("libpng", .{}); // decodes the tile pictures
-    // Built in, nothing to find at run time: the pictures (replace data/battery.png and
-    // data/charging.png and rebuild) and the font (Ubuntu Bold, see data/FONT-LICENSE.txt).
-    exe_module.addAnonymousImport("battery_png", .{ .root_source_file = b.path("data/battery.png") });
-    exe_module.addAnonymousImport("charging_png", .{ .root_source_file = b.path("data/charging.png") });
+    // Built in, nothing to find at run time: the pictures (baked above) and the
+    // font (Ubuntu Bold, see data/FONT-LICENSE.txt).
+    exe_module.addAnonymousImport("pictures_data", .{ .root_source_file = pictures_zig });
     exe_module.addAnonymousImport("font_ttf", .{ .root_source_file = b.path("data/font.ttf") });
 
     const exe = b.addExecutable(.{

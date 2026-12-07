@@ -66,26 +66,37 @@ pub fn spawn(wm: *types.WindowManager, argv: []const []const u8) void {
 /// "launching" for the next eight seconds.
 pub fn spawnChecked(wm: *types.WindowManager, argv: []const []const u8) bool {
     _ = wm;
-    if (argv.len == 0 or argv[0].len == 0) return false;
+    return spawnImpl(argv) != null;
+}
+
+/// Like `spawnChecked`, but gives back the pid, for a service that is started
+/// and stopped on request (rdp.zig). The pid is only good for `kill`: the
+/// child is reaped by the kernel, so it cannot be waited for.
+pub fn spawnPid(argv: []const []const u8) ?std.posix.pid_t {
+    return spawnImpl(argv);
+}
+
+fn spawnImpl(argv: []const []const u8) ?std.posix.pid_t {
+    if (argv.len == 0 or argv[0].len == 0) return null;
 
     var arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const c_argv = arena.allocSentinel(?[*:0]const u8, argv.len, null) catch return oom(argv[0]);
+    const c_argv = arena.allocSentinel(?[*:0]const u8, argv.len, null) catch return oomNull(argv[0]);
     // No shell is involved, so a leading `~` would reach the program as a
     // literal `~` (swaybg -i ~/wall.png then finds no file and paints black).
     // Expand it ourselves -- except for `sh -c <text>`, where the shell does it.
     const via_shell = argv.len == 3 and std.mem.eql(u8, argv[0], "/bin/sh") and std.mem.eql(u8, argv[1], "-c");
     const home: ?[]const u8 = if (via_shell) null else if (std.c.getenv("HOME")) |h| std.mem.span(h) else null;
     for (argv, 0..) |arg, i| {
-        const expanded = expandTilde(arena, home, arg) catch return oom(argv[0]);
-        c_argv[i] = (arena.dupeZ(u8, expanded) catch return oom(argv[0])).ptr;
+        const expanded = expandTilde(arena, home, arg) catch return oomNull(argv[0]);
+        c_argv[i] = (arena.dupeZ(u8, expanded) catch return oomNull(argv[0])).ptr;
     }
     const file = c_argv[0].?;
 
     var attr: Attr = .{};
-    if (posix_spawnattr_init(&attr) != 0) return oom(argv[0]);
+    if (posix_spawnattr_init(&attr) != 0) return oomNull(argv[0]);
     defer _ = posix_spawnattr_destroy(&attr);
     var empty = std.posix.sigemptyset();
     var all = std.posix.sigfillset();
@@ -94,7 +105,7 @@ pub fn spawnChecked(wm: *types.WindowManager, argv: []const []const u8) bool {
     _ = posix_spawnattr_setflags(&attr, SPAWN_SETSIGDEF | SPAWN_SETSIGMASK | SPAWN_SETSID);
 
     var fa: Actions = .{};
-    if (posix_spawn_file_actions_init(&fa) != 0) return oom(argv[0]);
+    if (posix_spawn_file_actions_init(&fa) != 0) return oomNull(argv[0]);
     defer _ = posix_spawn_file_actions_destroy(&fa);
     _ = posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     _ = posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
@@ -108,12 +119,12 @@ pub fn spawnChecked(wm: *types.WindowManager, argv: []const []const u8) bool {
     if (rc != 0) {
         const e: std.posix.E = @enumFromInt(rc);
         log.err("failed to spawn `{s}`: {t}", .{ argv[0], e });
-        return false;
+        return null;
     }
     // A command run through the shell is named by its text, not by /bin/sh.
     const shown = if (argv.len == 3 and std.mem.eql(u8, argv[0], "/bin/sh") and std.mem.eql(u8, argv[1], "-c")) argv[2] else argv[0];
     log.info("started `{s}` (pid {d})", .{ shown, pid });
-    return true;
+    return pid;
 }
 
 /// `~` and `~/x` become `$HOME` and `$HOME/x`; also the value part of
@@ -146,6 +157,11 @@ test "expandTilde: ~, ~/x, --opt=~/x, and leave the rest alone" {
 fn oom(name: []const u8) bool {
     log.err("out of memory: cannot start `{s}`", .{name});
     return false;
+}
+
+fn oomNull(name: []const u8) ?std.posix.pid_t {
+    _ = oom(name);
+    return null;
 }
 
 /// Run `cmd` through `/bin/sh -c`, detached, exactly like the root menu's

@@ -577,6 +577,9 @@ pub const WindowManager = struct {
     /// The `blank_screen` command asked for the screens to be switched off;
     /// the compositor does it after the pass and clears this.
     blank_request: bool = false,
+    /// The `rdp_toggle` command asked for the RDP service to be started or
+    /// stopped; the compositor does it after the pass and clears this.
+    rdp_request: bool = false,
     /// Bumped by every (re)load of the configuration (boot.loadModel). The
     /// compositor compares it with the one it last applied to its devices
     /// (keyboard repeat) and applies the config again when it differs.
@@ -673,6 +676,10 @@ pub const Command = union(enum) {
     /// Switch the screens off now (what `blank_after` does after a while of
     /// silence); the next input switches them on. See power.zig.
     blank_screen,
+
+    /// Start the RDP service if it is off, stop it if it runs (the `rdp`
+    /// option is only where it starts from). See rdp.zig.
+    rdp_toggle,
 
     /// Window Maker's miniaturize / hide. See workspace.minimize.
     minimize,
