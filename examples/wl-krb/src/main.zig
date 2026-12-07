@@ -19,6 +19,7 @@ const options = @import("options.zig");
 const prompt = @import("prompt.zig");
 const scale = @import("scale.zig");
 const shmbuf = @import("shmbuf.zig");
+const term = @import("term.zig");
 const text = @import("text.zig");
 
 const c = @cImport({
@@ -34,12 +35,15 @@ test {
     _ = @import("icon.zig");
     _ = @import("job.zig");
     _ = @import("action.zig");
+    _ = @import("askpass.zig");
     _ = @import("krb.zig");
     _ = @import("log.zig");
     _ = @import("menufile.zig");
     _ = @import("options.zig");
     _ = @import("prompt.zig");
+    _ = @import("pty.zig");
     _ = @import("scale.zig");
+    _ = @import("term.zig");
     _ = @import("text.zig");
 }
 
@@ -276,6 +280,9 @@ fn buildMenu(state: *State) void {
         .renew_cmd = state.opts.renew_cmd,
         .kinit_cmd = state.opts.kinit_cmd,
         .destroy_cmd = state.opts.destroy_cmd,
+        .principal = state.opts.principal,
+        .login_cmd = state.opts.login_cmd,
+        .prompt_cmd = state.opts.prompt_cmd,
         .exe = state.exe,
         .exe_path = state.exe_path,
     });
@@ -345,14 +352,20 @@ fn snapshotPrompt(state: *State, path: [:0]const u8) !void {
     const lay = prompt.layout(&state.font);
     const px = try state.alloc.alloc(u32, @intCast(lay.w * lay.h));
     defer state.alloc.free(px);
-    var form: prompt.Form = .{ .principal = "alice@EXAMPLE.ORG" };
-    form.push("$ kinit alice@EXAMPLE.ORG");
-    if (std.mem.eql(u8, state.opts.name, "error")) {
-        form.push("Password for alice@EXAMPLE.ORG: ");
-        form.push("kinit: Preauthentication failed");
+    // What a login looks like; `-n error` (the name) shows the failed one.
+    var scr: term.Screen = .{};
+    scr.hint("$ kinit alice@EXAMPLE.ORG\r\n");
+    scr.feed("Password for alice@EXAMPLE.ORG: \r\n");
+    const failed = std.mem.eql(u8, state.opts.name, "error");
+    if (failed) {
+        scr.feed("kinit: Preauthentication failed while getting initial credentials\r\n");
+        scr.hint(prompt.retry_hint);
+    } else {
+        scr.cx = 0;
+        scr.cy = 1;
+        scr.feed("Password for alice@EXAMPLE.ORG: ");
     }
-    form.password.insert("hunter2");
-    prompt.render(draw.Surface.init(px, lay.w, lay.h), &state.font, &form);
+    prompt.render(draw.Surface.init(px, lay.w, lay.h), &state.font, .{ .scr = &scr, .cursor = !failed, .stars = if (failed) 0 else 7 });
     writePpm(path, px, lay.w, lay.h) catch |err| {
         std.debug.print("wl-krb: cannot write {s}: {t}\n", .{ path, err });
         std.process.exit(1);

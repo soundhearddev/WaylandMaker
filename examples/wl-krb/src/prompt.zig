@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0
+//
+// The password window: a real terminal session in a small NeXT-style window.
+// wl-krb runs kinit on a pseudo-terminal (pty.zig), feeds what kinit prints to a
+// tiny terminal screen (term.zig) and types your keys to it. Nothing about
+// kinit is hard-coded here: its prompt, its errors, a second factor, a
+// password change all just work, because it is kinit that asks.
+//
+// Session = everything except Wayland (testable); the window is below.
 
 const std = @import("std");
 const wayland = @import("wayland");
@@ -6,10 +14,11 @@ const wl = wayland.client.wl;
 const xdg = wayland.client.xdg;
 
 const draw = @import("draw.zig");
-const job = @import("job.zig");
 const log = @import("log.zig");
 const menufile = @import("menufile.zig");
+const pty = @import("pty.zig");
 const shmbuf = @import("shmbuf.zig");
+const term = @import("term.zig");
 const text = @import("text.zig");
 
 const c = @cImport({
@@ -18,95 +27,23 @@ const c = @cImport({
     @cInclude("sys/mman.h");
     @cInclude("unistd.h");
     @cInclude("signal.h");
+    @cInclude("time.h");
 });
 
 // ----------------------------------------------------------------------------
-// The form (pure: no Wayland)
+// Keys
 // ----------------------------------------------------------------------------
 
-pub const Field = struct {
-    buf: [256]u8 = undefined,
-    len: usize = 0,
-
-    pub fn slice(f: *const Field) []const u8 {
-        return f.buf[0..f.len];
-    }
-
-    pub fn insert(f: *Field, s: []const u8) void {
-        if (f.len + s.len > f.buf.len) return;
-        @memcpy(f.buf[f.len..][0..s.len], s);
-        f.len += s.len;
-    }
-
-    /// Remove the last character (UTF-8 aware).
-    pub fn backspace(f: *Field) void {
-        if (f.len == 0) return;
-        f.len -= 1;
-        while (f.len > 0 and (f.buf[f.len] & 0xc0) == 0x80) f.len -= 1;
-    }
-
-    pub fn wipe(f: *Field) void {
-        std.crypto.secureZero(u8, &f.buf);
-        f.len = 0;
-    }
-
-    /// How many characters (not bytes) are in it.
-    pub fn chars(f: *const Field) usize {
-        var n: usize = 0;
-        for (f.slice()) |b| {
-            if ((b & 0xc0) != 0x80) n += 1;
-        }
-        return n;
-    }
+/// What a key press means for the window.
+pub const KeyAct = union(enum) {
+    none,
+    /// Esc: close the window.
+    cancel,
+    /// Return: Enter on the terminal; "try again" after a failure.
+    enter,
+    /// Bytes for the terminal.
+    bytes: []const u8,
 };
-
-/// The terminal's lines so far (the live prompt line is not in here).
-pub const max_hist = 12;
-const hist_cap = 160;
-
-pub const Form = struct {
-    /// Who the password is for ("" = kinit's default principal).
-    principal: []const u8 = "",
-    password: Field = .{},
-    hist: [max_hist][hist_cap]u8 = undefined,
-    hist_len: [max_hist]u8 = @splat(0),
-    hist_n: usize = 0,
-    /// kinit is running: no prompt, no typing.
-    busy: bool = false,
-
-    /// Add a finished line (the oldest one drops out when it is full).
-    pub fn push(f: *Form, s: []const u8) void {
-        if (f.hist_n == max_hist) {
-            for (1..max_hist) |i| {
-                f.hist[i - 1] = f.hist[i];
-                f.hist_len[i - 1] = f.hist_len[i];
-            }
-            f.hist_n -= 1;
-        }
-        const n = @min(s.len, hist_cap);
-        @memcpy(f.hist[f.hist_n][0..n], s[0..n]);
-        f.hist_len[f.hist_n] = @intCast(n);
-        f.hist_n += 1;
-    }
-
-    pub fn line(f: *const Form, i: usize) []const u8 {
-        return f.hist[i][0..f.hist_len[i]];
-    }
-
-    /// "Password for alice@EXAMPLE.ORG: "
-    pub fn prompt(f: *const Form, buf: []u8) []const u8 {
-        if (f.principal.len == 0) return "Password: ";
-        return std.fmt.bufPrint(buf, "Password for {s}: ", .{f.principal}) catch "Password: ";
-    }
-
-    /// The command line a real terminal would show.
-    pub fn command(f: *const Form, buf: []u8) []const u8 {
-        if (f.principal.len == 0) return "$ kinit";
-        return std.fmt.bufPrint(buf, "$ kinit {s}", .{f.principal}) catch "$ kinit";
-    }
-};
-
-pub const Outcome = enum { none, redraw, submit, cancel };
 
 // keysyms (xkbcommon-keysyms.h)
 const sym_return = 0xff0d;
@@ -114,30 +51,168 @@ const sym_kp_enter = 0xff8d;
 const sym_escape = 0xff1b;
 const sym_backspace = 0xff08;
 
-/// One key press: `sym` and the text it types ("" for keys that type nothing).
-pub fn handleKey(f: *Form, sym: u32, typed: []const u8) Outcome {
-    if (sym == sym_escape) return .cancel; // allowed while busy: closes the window
-    if (f.busy) return .none;
+/// One key press: `sym` and the text it types (UTF-8, "" for keys that type nothing).
+/// Typed text goes to the terminal; so do Ctrl+C, Ctrl+D, Ctrl+U and Ctrl+W (what a
+/// terminal user expects). Every other control character is dropped.
+pub fn classify(sym: u32, typed: []const u8) KeyAct {
     switch (sym) {
-        sym_return, sym_kp_enter => return .submit,
-        sym_backspace => {
-            f.password.backspace();
-            return .redraw;
-        },
+        sym_escape => return .cancel,
+        sym_return, sym_kp_enter => return .enter,
+        sym_backspace => return .{ .bytes = "\x7f" },
         else => {},
     }
-    // Control characters (and DEL) are not text.
-    if (typed.len == 0 or typed[0] < 0x20 or typed[0] == 0x7f) return .none;
-    f.password.insert(typed);
-    return .redraw;
+    if (typed.len == 0) return .none;
+    const b = typed[0];
+    if (b < 0x20 or b == 0x7f) {
+        return switch (b) {
+            0x03, 0x04, 0x15, 0x17 => .{ .bytes = typed[0..1] },
+            else => .none,
+        };
+    }
+    return .{ .bytes = typed };
 }
+
+/// How many `*` to show after a key, when the terminal does not echo (a password).
+/// It follows what the terminal itself got: typed characters, Backspace, line kills.
+pub fn starsAfter(n: usize, act: KeyAct) usize {
+    switch (act) {
+        .bytes => |b| {
+            if (b.len == 1 and b[0] == 0x7f) return n -| 1;
+            if (b.len == 1 and b[0] < 0x20) return 0; // Ctrl+C / D / U / W
+            var chars: usize = 0;
+            for (b) |x| {
+                if ((x & 0xc0) != 0x80) chars += 1;
+            }
+            return n + chars;
+        },
+        .enter => return 0,
+        else => return n,
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Session: kinit on a terminal (no Wayland)
+// ----------------------------------------------------------------------------
+
+pub const Phase = enum {
+    /// kinit runs; keys go to it.
+    running,
+    /// kinit ended with an error: Enter tries again, Esc closes.
+    failed,
+    /// kinit ended fine.
+    done,
+};
+
+pub const retry_hint = "[Enter] try again   [Esc] close";
+
+pub const Session = struct {
+    scr: term.Screen = .{},
+    pty: pty.Pty = .{},
+    phase: Phase = .running,
+    stars: usize = 0,
+    cancelled: bool = false,
+    dirty: bool = true,
+    /// "kinit" (the password comes from the terminal; the principal is appended).
+    kinit_cmd: []const u8,
+    principal: []const u8,
+
+    /// Start kinit on a new terminal (also: try again).
+    pub fn start(s: *Session) pty.Error!void {
+        var q: [512]u8 = undefined;
+        var cmd: [1100:0]u8 = undefined;
+        const line = if (s.principal.len > 0)
+            std.fmt.bufPrintZ(&cmd, "{s} {s}", .{ s.kinit_cmd, menufile.shq(&q, s.principal) })
+        else
+            std.fmt.bufPrintZ(&cmd, "{s}", .{s.kinit_cmd});
+        const cmdz = line catch return error.OpenFailed;
+        log.info("running on a terminal: {s}", .{cmdz});
+
+        if (s.scr.cx != 0) s.scr.feed("\r\n");
+        var cl: [200]u8 = undefined;
+        s.scr.hint(std.fmt.bufPrint(&cl, "$ kinit {s}", .{s.principal}) catch "$ kinit");
+        s.scr.feed("\r\n");
+        try s.pty.spawn(cmdz, term.cols, term.rows);
+        s.phase = .running;
+        s.stars = 0;
+        s.dirty = true;
+    }
+
+    /// The terminal's file descriptor (-1 when kinit is not running).
+    pub fn fd(s: *const Session) c_int {
+        return s.pty.fd();
+    }
+
+    /// Read what kinit printed; notice when it ended.
+    pub fn pump(s: *Session) void {
+        if (s.phase != .running) return;
+        s.drain();
+        if (s.pty.reap()) |ex| {
+            s.drain();
+            s.pty.closeMaster();
+            s.dirty = true;
+            if (ex.code == 0) {
+                log.info("kinit succeeded", .{});
+                s.phase = .done;
+            } else {
+                log.warn("kinit failed (exit {d})", .{ex.code});
+                s.phase = .failed;
+                if (s.scr.cx != 0) s.scr.feed("\r\n");
+                s.scr.hint(retry_hint);
+            }
+        }
+    }
+
+    fn drain(s: *Session) void {
+        var buf: [512]u8 = undefined;
+        var rounds: usize = 0;
+        while (rounds < 64) : (rounds += 1) {
+            switch (s.pty.read(&buf)) {
+                .data => |n| {
+                    s.scr.feed(buf[0..n]);
+                    s.dirty = true;
+                },
+                else => break,
+            }
+        }
+    }
+
+    pub fn key(s: *Session, act: KeyAct) pty.Error!void {
+        switch (act) {
+            .none => {},
+            .cancel => s.cancelled = true,
+            .enter => switch (s.phase) {
+                .running => {
+                    s.pty.write("\r");
+                    s.stars = 0;
+                    s.dirty = true;
+                },
+                .failed => try s.start(),
+                .done => {},
+            },
+            .bytes => |b| if (s.phase == .running) {
+                s.pty.write(b);
+                s.stars = starsAfter(s.stars, act);
+                s.dirty = true;
+            },
+        }
+    }
+
+    /// Stop kinit if it still runs.
+    pub fn deinit(s: *Session) void {
+        s.pty.stop();
+        s.stars = 0;
+    }
+
+    pub fn view(s: *const Session) View {
+        const quiet = s.phase == .running and s.pty.echoOff();
+        return .{ .scr = &s.scr, .cursor = s.phase == .running, .stars = if (quiet) s.stars else 0 };
+    }
+};
 
 // ----------------------------------------------------------------------------
 // Look: a dark screen in a grey NeXT bezel
 // ----------------------------------------------------------------------------
 
-pub const cols = 46;
-pub const rows = 3;
 const bezel = 7; // grey frame around the screen
 const pad = 6; // dark space around the text
 
@@ -150,7 +225,7 @@ pub const Layout = struct {
     ascent: i32,
 };
 
-/// The window size follows the monospace font (cols x rows cells).
+/// The window size follows the monospace font (term.cols x term.rows cells).
 pub fn layout(f: *text.Font) Layout {
     f.mono = true;
     f.setSize(13);
@@ -160,8 +235,8 @@ pub fn layout(f: *text.Font) Layout {
         .cw = cw,
         .rh = rh,
         .ascent = f.ascent(),
-        .w = 2 * (bezel + pad) + cols * cw,
-        .h = 2 * (bezel + pad) + rows * rh,
+        .w = 2 * (bezel + pad) + term.cols * cw,
+        .h = 2 * (bezel + pad) + term.rows * rh,
     };
 }
 
@@ -173,28 +248,15 @@ const col_text: u32 = 0xffdcdcdc;
 const col_dim: u32 = 0xff8a8a8a;
 const col_cursor: u32 = 0xffdcdcdc;
 
-/// `s` cut to `max` characters, with an ellipsis if it was longer.
-fn cutCols(buf: []u8, s: []const u8, max: usize) []const u8 {
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < s.len) : (n += 1) {
-        const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
-        if (n == max) break;
-        i += @min(l, s.len - i);
-    }
-    if (i >= s.len) return s;
-    // Too long: keep max-1 characters and the ellipsis.
-    var keep: usize = 0;
-    var k: usize = 0;
-    while (k < max - 1 and keep < s.len) : (k += 1) keep += @min(std.unicode.utf8ByteSequenceLength(s[keep]) catch 1, s.len - keep);
-    const ell = "…";
-    if (keep + ell.len > buf.len) return s[0..keep];
-    @memcpy(buf[0..keep], s[0..keep]);
-    @memcpy(buf[keep..][0..ell.len], ell);
-    return buf[0 .. keep + ell.len];
-}
+/// What to draw.
+pub const View = struct {
+    scr: *const term.Screen,
+    cursor: bool,
+    /// `*` characters after the cursor (the password, which the terminal does not echo).
+    stars: usize = 0,
+};
 
-pub fn render(s: draw.Surface, f: *text.Font, form: *const Form) void {
+pub fn render(s: draw.Surface, f: *text.Font, v: View) void {
     const lay = layout(f);
     draw.fillRect(s, 0, 0, s.w, s.h, col_bezel);
     draw.bevelThick(s, 0, 0, s.w, s.h, 2, col_light, col_dark);
@@ -207,42 +269,30 @@ pub fn render(s: draw.Surface, f: *text.Font, form: *const Form) void {
     draw.fillRect(s, sx, sy, sw, sh, col_screen);
     draw.bevelThick(s, sx - 2, sy - 2, sw + 4, sh + 4, 2, col_dark, col_light);
 
-    // All lines: the history, then the live prompt line (with one * per typed character).
-    var pb: [200]u8 = undefined;
-    var live: [200 + 128]u8 = undefined;
-    var n_live: usize = 0;
-    if (!form.busy) {
-        const pr = form.prompt(&pb);
-        @memcpy(live[0..pr.len], pr);
-        n_live = pr.len;
-        const stars = @min(form.password.chars(), live.len - n_live);
-        @memset(live[n_live..][0..stars], '*');
-        n_live += stars;
-    }
-    const total = form.hist_n + @as(usize, if (form.busy) 0 else 1);
-    const first = if (total > rows) total - rows else 0;
-
     const x0 = sx + pad;
     const y0 = sy + pad;
-    var cut: [4 * 200]u8 = undefined;
-    var row: i32 = 0;
-    var i = first;
-    while (i < total) : (i += 1) {
-        const is_live = i == form.hist_n;
-        const str: []const u8 = if (is_live) live[0..n_live] else form.line(i);
-        const shown = cutCols(&cut, str, cols);
-        const color = if (std.mem.startsWith(u8, shown, "$ ")) col_dim else col_text;
-        _ = f.draw(s, x0, y0 + row * lay.rh + lay.ascent + 1, shown, color);
-        if (is_live) {
-            // The block cursor after the last character.
-            var chars: i32 = 0;
-            for (shown) |b| {
-                if ((b & 0xc0) != 0x80) chars += 1;
-            }
-            const cx = x0 + @min(chars, cols - 1) * lay.cw;
-            draw.fillRect(s, cx, y0 + row * lay.rh + 1, lay.cw, lay.rh - 1, col_cursor);
+    // Every cell on its own spot: a character the font lacks cannot shift the line.
+    for (0..term.rows) |y| {
+        const base = y0 + @as(i32, @intCast(y)) * lay.rh + lay.ascent + 1;
+        for (v.scr.row(y), 0..) |cell, x| {
+            if (cell.cp == ' ') continue;
+            var u: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cell.cp, &u) catch continue;
+            _ = f.draw(s, x0 + @as(i32, @intCast(x)) * lay.cw, base, u[0..n], if (cell.dim) col_dim else col_text);
         }
-        row += 1;
+    }
+
+    // The password: one * per typed character, from the cursor on.
+    var cx = @min(v.scr.cx, term.cols - 1);
+    const cy: i32 = @intCast(v.scr.cy);
+    const shown = @min(v.stars, term.cols - 1 - cx);
+    for (0..shown) |i| {
+        const x = x0 + @as(i32, @intCast(cx + i)) * lay.cw;
+        _ = f.draw(s, x, y0 + cy * lay.rh + lay.ascent + 1, "*", col_text);
+    }
+    cx += shown;
+    if (v.cursor) {
+        draw.fillRect(s, x0 + @as(i32, @intCast(cx)) * lay.cw, y0 + cy * lay.rh + 1, lay.cw, lay.rh - 1, col_cursor);
     }
 }
 
@@ -263,9 +313,11 @@ pub fn keyText(state: *c.struct_xkb_state, key: u32, buf: []u8) []const u8 {
 
 pub const Result = enum { ok, cancelled };
 
+/// Any of these: the window could not be used (the caller falls back to --prompt-cmd).
+pub const Error = error{ NoDisplay, NoGlobals, Failed, NoPty };
+
 const State = struct {
-    form: Form = .{},
-    kinit_cmd: []const u8,
+    sess: Session,
     font: *text.Font,
     lay: Layout = undefined,
 
@@ -283,24 +335,33 @@ const State = struct {
 
     got_focus: bool = false,
     configured: bool = false,
-    dirty: bool = true,
     done: bool = false,
     result: Result = .cancelled,
+    /// kinit could not be started again: give up on the window.
+    fatal: bool = false,
 
-    job: job.Job = .{},
+    /// Key repeat (the compositor tells us the rate; we do the repeating).
+    rate: i32 = 25,
+    delay: i32 = 600,
+    rep_key: ?u32 = null,
+    rep_next: i64 = 0,
 };
 
-/// Ask for a password and run `kinit_cmd [principal]` with it. Blocks until it
-/// worked or the window was cancelled / closed. `principal` "" = kinit's default.
-pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error{ NoDisplay, NoGlobals, Failed }!Result {
-    var st: State = .{ .kinit_cmd = kinit_cmd, .font = font };
-    defer st.form.password.wipe();
-    // A command that ends at once must not kill us with SIGPIPE when we hand it the password.
+fn nowMs() i64 {
+    var ts: c.struct_timespec = undefined;
+    _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+    return @as(i64, ts.tv_sec) * 1000 + @divTrunc(@as(i64, ts.tv_nsec), 1_000_000);
+}
+
+/// Run `kinit_cmd [principal]` on a terminal in a window, until it worked, was
+/// cancelled (Esc) or the window was closed. `principal` "" = kinit's default.
+/// An error means: no window could be had; nothing was asked.
+pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) Error!Result {
+    var st: State = .{ .sess = .{ .kinit_cmd = kinit_cmd, .principal = principal }, .font = font };
+    defer st.sess.deinit();
+    // A command that ends at once must not kill us with SIGPIPE when we type to it.
     _ = c.signal(c.SIGPIPE, c.SIG_IGN);
-    st.form.principal = principal;
     st.lay = layout(font);
-    var cb: [200]u8 = undefined;
-    st.form.push(st.form.command(&cb));
 
     const display = wl.Display.connect(null) catch {
         log.err("password window: cannot connect to the compositor (is $WAYLAND_DISPLAY set?)", .{});
@@ -314,13 +375,23 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
     const compositor = st.compositor orelse return error.NoGlobals;
     const wm_base = st.wm_base orelse return error.NoGlobals;
     wm_base.setListener(*State, wmBaseListener, &st);
-    if (st.seat) |seat| seat.setListener(*State, seatListener, &st) else log.warn("password window: the compositor has no wl_seat: no keyboard", .{});
+    const seat = st.seat orelse {
+        log.err("password window: the compositor has no wl_seat: no keyboard", .{});
+        return error.NoGlobals;
+    };
+    seat.setListener(*State, seatListener, &st);
     st.xkb_ctx = c.xkb_context_new(c.XKB_CONTEXT_NO_FLAGS);
     defer {
         if (st.xkb_state) |s| c.xkb_state_unref(s);
         if (st.xkb_keymap) |k| c.xkb_keymap_unref(k);
         if (st.xkb_ctx) |x| c.xkb_context_unref(x);
     }
+
+    // kinit first: if there is no terminal for it, no window ever shows up.
+    st.sess.start() catch |err| {
+        log.err("password window: cannot start kinit on a terminal: {t}", .{err});
+        return error.NoPty;
+    };
 
     const surface = compositor.createSurface() catch return error.Failed;
     defer surface.destroy();
@@ -338,31 +409,46 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
     toplevel.setMaxSize(st.lay.w, st.lay.h);
     surface.commit();
     defer st.pair.free();
-    defer if (st.job.running()) st.job.abandon();
 
     log.info("password window opened (principal '{s}')", .{principal});
-    var waited_ms: u32 = 0;
+    const t0 = nowMs();
     var warned = false;
     while (!st.done) {
-        if (st.configured and st.dirty) drawWindow(&st, shm);
-        if (st.job.running()) finishJob(&st);
+        if (st.configured and st.sess.dirty) drawWindow(&st, shm);
 
         while (!display.prepareRead()) {
             if (display.dispatchPending() != .SUCCESS) return error.Failed;
         }
         if (display.flush() == .AGAIN) {}
-        var pfd = [1]c.struct_pollfd{.{ .fd = display.getFd(), .events = c.POLLIN, .revents = 0 }};
-        const rc = c.poll(&pfd, 1, 100);
-        if (rc > 0 and pfd[0].revents & c.POLLIN != 0) {
+        var pfds = [2]c.struct_pollfd{
+            .{ .fd = display.getFd(), .events = c.POLLIN, .revents = 0 },
+            .{ .fd = -1, .events = c.POLLIN, .revents = 0 },
+        };
+        var nfds: c.nfds_t = 1;
+        if (st.sess.phase == .running and st.sess.fd() >= 0) {
+            pfds[1].fd = st.sess.fd();
+            nfds = 2;
+        }
+        const rc = c.poll(&pfds, nfds, waitMs(&st));
+        if (rc > 0 and pfds[0].revents & c.POLLIN != 0) {
             if (display.readEvents() != .SUCCESS) return error.Failed;
         } else {
             display.cancelRead();
-            if (rc > 0 and pfd[0].revents & (c.POLLERR | c.POLLHUP) != 0) return error.Failed;
+            if (rc > 0 and pfds[0].revents & (c.POLLERR | c.POLLHUP) != 0) return error.Failed;
         }
         if (display.dispatchPending() != .SUCCESS) return error.Failed;
 
-        waited_ms += 100;
-        if (!st.got_focus and !warned and waited_ms >= 3000) {
+        st.sess.pump();
+        repeatKey(&st);
+        if (st.fatal) return error.NoPty;
+        if (st.sess.cancelled) {
+            st.result = .cancelled;
+            st.done = true;
+        } else if (st.sess.phase == .done) {
+            st.result = .ok;
+            st.done = true;
+        }
+        if (!st.got_focus and !warned and nowMs() - t0 >= 3000) {
             warned = true;
             log.warn("password window: no keyboard focus after 3 s: click into the window", .{});
         }
@@ -371,70 +457,49 @@ pub fn run(font: *text.Font, kinit_cmd: []const u8, principal: []const u8) error
     return st.result;
 }
 
+/// How long poll may sleep: until the next key repeat, at most 100 ms.
+fn waitMs(st: *const State) c_int {
+    if (st.rep_key == null) return 100;
+    return @intCast(std.math.clamp(st.rep_next - nowMs(), 0, 100));
+}
+
 fn drawWindow(st: *State, shm: *wl.Shm) void {
     st.pair.ensure(shm, st.lay.w, st.lay.h) catch |err| {
         log.err("password window: cannot make buffers: {t}", .{err});
-        st.done = true;
+        st.fatal = true;
         return;
     };
     const idx = st.pair.acquire() orelse return;
-    render(draw.Surface.init(st.pair.pixelsOf(idx), st.lay.w, st.lay.h), st.font, &st.form);
+    render(draw.Surface.init(st.pair.pixelsOf(idx), st.lay.w, st.lay.h), st.font, st.sess.view());
     st.surface.attach(st.pair.bufs[idx].buffer, 0, 0);
     st.surface.damageBuffer(0, 0, st.lay.w, st.lay.h);
     st.surface.commit();
     st.pair.bufs[idx].busy = true;
-    st.dirty = false;
+    st.sess.dirty = false;
 }
 
-fn submit(st: *State) void {
-    const f = &st.form;
-    if (f.busy) return;
-    if (f.password.len == 0) return; // nothing typed yet
-    var q: [512]u8 = undefined;
-    var cmd: [1024:0]u8 = undefined;
-    const line = if (f.principal.len > 0)
-        std.fmt.bufPrintZ(&cmd, "{s} {s}", .{ st.kinit_cmd, menufile.shq(&q, f.principal) })
-    else
-        std.fmt.bufPrintZ(&cmd, "{s}", .{st.kinit_cmd});
-    const cmdz = line catch {
-        f.push("wl-krb: the command is too long");
-        st.dirty = true;
-        return;
+/// What evdev key `key` does now (null: no keymap yet).
+fn keyAct(st: *State, key: u32, buf: *[16]u8) ?KeyAct {
+    const s = st.xkb_state orelse return null;
+    return classify(c.xkb_state_key_get_one_sym(s, key + 8), keyText(s, key, buf));
+}
+
+fn applyKey(st: *State, act: KeyAct) void {
+    st.sess.key(act) catch |err| {
+        log.err("password window: cannot start kinit again: {t}", .{err});
+        st.fatal = true;
     };
-    // The password goes on kinit's stdin (plus a newline); it is not logged.
-    var input: [258]u8 = undefined;
-    @memcpy(input[0..f.password.len], f.password.slice());
-    input[f.password.len] = '\n';
-    log.info("running: {s}", .{cmdz});
-    const started = st.job.startInput(cmdz, input[0 .. f.password.len + 1]);
-    std.crypto.secureZero(u8, &input);
-    f.password.wipe();
-    // Like a terminal after Enter: the prompt line stays (nothing echoed), then kinit's output.
-    var pb: [200]u8 = undefined;
-    f.push(f.prompt(&pb));
-    if (!started) {
-        f.push("wl-krb: cannot start the command");
-        log.err("password window: cannot start '{s}'", .{cmdz});
-    } else {
-        f.busy = true;
-    }
-    st.dirty = true;
 }
 
-fn finishJob(st: *State) void {
-    const res = st.job.poll() orelse return;
-    const f = &st.form;
-    f.busy = false;
-    st.dirty = true;
-    if (res.ok) {
-        log.info("kinit succeeded", .{});
-        st.result = .ok;
-        st.done = true;
-        return;
-    }
-    log.warn("kinit failed (exit {d}){s}{s}", .{ res.code, if (res.text().len > 0) ": " else "", res.text() });
-    var msg: [160]u8 = undefined;
-    f.push(if (res.text().len > 0) res.text() else std.fmt.bufPrint(&msg, "kinit: failed (exit {d})", .{res.code}) catch "kinit: failed");
+/// A held key types again, at the compositor's rate.
+fn repeatKey(st: *State) void {
+    const key = st.rep_key orelse return;
+    const now = nowMs();
+    if (now < st.rep_next) return;
+    var buf: [16]u8 = undefined;
+    if (keyAct(st, key, &buf)) |act| applyKey(st, act);
+    const every: i64 = @divTrunc(1000, @max(st.rate, 1));
+    st.rep_next = @max(st.rep_next + every, now + 1);
 }
 
 // ----------------------------------------------------------------------------
@@ -471,7 +536,7 @@ fn xdgSurfaceListener(xdg_surface: *xdg.Surface, event: xdg.Surface.Event, st: *
         .configure => |cfg| {
             xdg_surface.ackConfigure(cfg.serial);
             st.configured = true;
-            st.dirty = true;
+            st.sess.dirty = true;
         },
     }
 }
@@ -522,27 +587,34 @@ fn keyboardListener(_: *wl.Keyboard, event: wl.Keyboard.Event, st: *State) void 
             st.got_focus = true;
             log.debug("password window: has the keyboard focus", .{});
         },
-        .leave => st.got_focus = false,
+        .leave => {
+            st.got_focus = false;
+            st.rep_key = null;
+        },
         .modifiers => |m| if (st.xkb_state) |s| {
             _ = c.xkb_state_update_mask(s, m.mods_depressed, m.mods_latched, m.mods_locked, 0, 0, m.group);
         },
+        .repeat_info => |r| {
+            st.rate = r.rate;
+            st.delay = r.delay;
+        },
         .key => |k| {
-            if (k.state != .pressed) return;
-            const s = st.xkb_state orelse return;
+            if (k.state != .pressed) {
+                if (st.rep_key == k.key) st.rep_key = null;
+                return;
+            }
             var buf: [16]u8 = undefined;
-            const sym = c.xkb_state_key_get_one_sym(s, k.key + 8);
-            const typed = keyText(s, k.key, &buf);
-            switch (handleKey(&st.form, sym, typed)) {
-                .none => {},
-                .redraw => st.dirty = true,
-                .submit => submit(st),
-                .cancel => {
-                    st.result = .cancelled;
-                    st.done = true;
-                },
+            const act = keyAct(st, k.key, &buf) orelse return;
+            applyKey(st, act);
+            st.rep_key = null;
+            // Only typing repeats (not Enter, not Esc).
+            if (act == .bytes and st.rate > 0) {
+                if (st.xkb_keymap) |km| if (c.xkb_keymap_key_repeats(km, k.key + 8) != 0) {
+                    st.rep_key = k.key;
+                    st.rep_next = nowMs() + st.delay;
+                };
             }
         },
-        else => {},
     }
 }
 
@@ -550,92 +622,198 @@ fn keyboardListener(_: *wl.Keyboard, event: wl.Keyboard.Event, st: *State) void 
 // Tests
 // ----------------------------------------------------------------------------
 
-test "Field: UTF-8 aware backspace, wipe, limits" {
-    var f: Field = .{};
-    f.insert("ab");
-    f.insert("ä");
-    f.insert("€");
-    try std.testing.expectEqual(@as(usize, 4), f.chars());
-    f.backspace();
-    f.backspace();
-    try std.testing.expectEqualStrings("ab", f.slice());
-    f.backspace();
-    f.backspace();
-    f.backspace(); // empty: nothing happens
-    try std.testing.expectEqual(@as(usize, 0), f.len);
-    f.insert("secret");
-    f.wipe();
-    try std.testing.expectEqual(@as(usize, 0), f.len);
-    for (f.buf) |b| try std.testing.expectEqual(@as(u8, 0), b);
-    var big: [300]u8 = @splat('x');
-    f.insert(&big); // does not fit: ignored
-    try std.testing.expectEqual(@as(usize, 0), f.len);
+test "classify: typing, Backspace, Return, Escape, control characters" {
+    try std.testing.expectEqualStrings("p", classify('p', "p").bytes);
+    try std.testing.expectEqualStrings("ä", classify(0xe4, "ä").bytes);
+    try std.testing.expectEqualStrings("\x7f", classify(sym_backspace, "\x08").bytes);
+    try std.testing.expect(classify(sym_return, "\r") == .enter);
+    try std.testing.expect(classify(sym_kp_enter, "\r") == .enter);
+    try std.testing.expect(classify(sym_escape, "\x1b") == .cancel);
+    try std.testing.expect(classify(0xffe1, "") == .none); // Shift
+    try std.testing.expect(classify(0xff51, "\x1b") == .none); // a control char that is not wanted
+    try std.testing.expect(classify(0xff09, "\t") == .none); // Tab
+    // Ctrl+C, Ctrl+D, Ctrl+U, Ctrl+W go to the terminal, like in a real one.
+    try std.testing.expectEqualStrings("\x03", classify('c', "\x03").bytes);
+    try std.testing.expectEqualStrings("\x04", classify('d', "\x04").bytes);
+    try std.testing.expectEqualStrings("\x15", classify('u', "\x15").bytes);
+    try std.testing.expectEqualStrings("\x17", classify('w', "\x17").bytes);
 }
 
-test "handleKey: typing, Backspace, Return, Escape, control characters" {
-    var f: Form = .{ .principal = "alice" };
-    try std.testing.expectEqual(Outcome.redraw, handleKey(&f, 'p', "p"));
-    try std.testing.expectEqual(Outcome.redraw, handleKey(&f, 'w', "w"));
-    try std.testing.expectEqualStrings("pw", f.password.slice());
-    try std.testing.expectEqual(Outcome.none, handleKey(&f, 0xff51, "\x1b")); // a control char types nothing
-    try std.testing.expectEqual(Outcome.none, handleKey(&f, 0xffe1, "")); // Shift
-    try std.testing.expectEqual(Outcome.none, handleKey(&f, 0xff09, "\t")); // Tab: there is only one field
-    try std.testing.expectEqual(Outcome.redraw, handleKey(&f, sym_backspace, "\x08"));
-    try std.testing.expectEqualStrings("p", f.password.slice());
-    try std.testing.expectEqual(Outcome.submit, handleKey(&f, sym_return, "\r"));
-    try std.testing.expectEqual(Outcome.submit, handleKey(&f, sym_kp_enter, "\r"));
-    f.busy = true;
-    try std.testing.expectEqual(Outcome.none, handleKey(&f, 'x', "x")); // locked while kinit runs
-    try std.testing.expectEqual(Outcome.none, handleKey(&f, sym_return, "\r"));
-    try std.testing.expectEqual(Outcome.cancel, handleKey(&f, sym_escape, "\x1b"));
+test "starsAfter follows typing, Backspace and line kills" {
+    var n: usize = 0;
+    n = starsAfter(n, .{ .bytes = "a" });
+    n = starsAfter(n, .{ .bytes = "ä" });
+    n = starsAfter(n, .{ .bytes = "€" });
+    try std.testing.expectEqual(@as(usize, 3), n);
+    n = starsAfter(n, .{ .bytes = "\x7f" });
+    try std.testing.expectEqual(@as(usize, 2), n);
+    n = starsAfter(0, .{ .bytes = "\x7f" });
+    try std.testing.expectEqual(@as(usize, 0), n); // nothing to delete
+    try std.testing.expectEqual(@as(usize, 0), starsAfter(5, .{ .bytes = "\x15" }));
+    try std.testing.expectEqual(@as(usize, 0), starsAfter(5, .enter));
+    try std.testing.expectEqual(@as(usize, 5), starsAfter(5, .none));
 }
 
-test "Form: command line, prompt, history scrolls" {
-    var b: [200]u8 = undefined;
-    var f: Form = .{ .principal = "alice@EXAMPLE.ORG" };
-    try std.testing.expectEqualStrings("$ kinit alice@EXAMPLE.ORG", f.command(&b));
-    try std.testing.expectEqualStrings("Password for alice@EXAMPLE.ORG: ", f.prompt(&b));
-    f.principal = "";
-    try std.testing.expectEqualStrings("$ kinit", f.command(&b));
-    try std.testing.expectEqualStrings("Password: ", f.prompt(&b));
-    for (0..max_hist + 3) |i| {
-        var l: [16]u8 = undefined;
-        f.push(std.fmt.bufPrint(&l, "line {d}", .{i}) catch unreachable);
+fn screenHas(s: *const Session, needle: []const u8) bool {
+    var b: [term.cols * 4]u8 = undefined;
+    for (0..term.rows) |y| {
+        if (std.mem.indexOf(u8, s.scr.rowText(y, &b), needle) != null) return true;
     }
-    try std.testing.expectEqual(@as(usize, max_hist), f.hist_n);
-    try std.testing.expectEqualStrings("line 3", f.line(0)); // the oldest three dropped out
-    try std.testing.expectEqualStrings("line 14", f.line(max_hist - 1));
+    return false;
 }
 
-test "cutCols: ellipsis only when too long, UTF-8 safe" {
-    var b: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("short", cutCols(&b, "short", 10));
-    try std.testing.expectEqualStrings("exactly10!", cutCols(&b, "exactly10!", 10));
-    try std.testing.expectEqualStrings("123456789…", cutCols(&b, "1234567890123", 10));
-    try std.testing.expectEqualStrings("ääää…", cutCols(&b, "ääääääää", 5));
+fn waitUntil(s: *Session, comptime what: enum { text, phase }, arg: anytype) bool {
+    var i: usize = 0;
+    while (i < 600) : (i += 1) {
+        s.pump();
+        const hit = switch (what) {
+            .text => screenHas(s, arg),
+            .phase => s.phase == arg,
+        };
+        if (hit) return true;
+        const ts: c.struct_timespec = .{ .tv_sec = 0, .tv_nsec = 5_000_000 };
+        _ = c.nanosleep(&ts, null);
+    }
+    return false;
 }
 
-test "layout and render: opaque, dark screen in a bezel, long lines and passwords do not overflow" {
+/// The terminal has gone quiet (echo off): a password prompt is up and typing is safe.
+fn waitEchoOff(s: *Session) bool {
+    var i: usize = 0;
+    while (i < 600) : (i += 1) {
+        s.pump();
+        if (s.pty.echoOff()) return true;
+        const ts: c.struct_timespec = .{ .tv_sec = 0, .tv_nsec = 5_000_000 };
+        _ = c.nanosleep(&ts, null);
+    }
+    return false;
+}
+
+/// A kinit that acts like the real one: asks without echo, then prints its error.
+const fake_kinit =
+    "sh -c 'stty -echo; printf \"Password for %s: \" \"$1\"; read pw; echo; stty echo; " ++
+    "[ \"$pw\" = good ] && exit 0; echo \"kinit: Preauthentication failed\" >&2; exit 1' kinit";
+
+test "a whole login: wrong password, error on screen, try again, right password" {
+    var s: Session = .{ .kinit_cmd = fake_kinit, .principal = "alice@X" };
+    s.start() catch return error.SkipZigTest;
+    defer s.deinit();
+
+    try std.testing.expect(waitUntil(&s, .text, "Password for alice@X:"));
+    for ("bad") |ch| try s.key(.{ .bytes = &[1]u8{ch} });
+    try std.testing.expectEqual(@as(usize, 3), s.view().stars); // the terminal does not echo: we show *
+    try s.key(.enter);
+    try std.testing.expect(waitUntil(&s, .phase, Phase.failed));
+    try std.testing.expect(screenHas(&s, "Preauthentication failed"));
+    try std.testing.expect(screenHas(&s, retry_hint));
+    try std.testing.expect(!screenHas(&s, "bad")); // never shown
+    try std.testing.expectEqual(@as(usize, 0), s.view().stars);
+
+    // Typing does nothing now; Enter starts kinit again on the same screen.
+    try s.key(.{ .bytes = "x" });
+    try std.testing.expectEqual(@as(usize, 0), s.stars);
+    try s.key(.enter);
+    try std.testing.expectEqual(Phase.running, s.phase);
+    try std.testing.expect(waitEchoOff(&s)); // the old prompt is still on screen: wait for the new terminal
+    try std.testing.expect(waitUntil(&s, .text, "Password for alice@X:"));
+    for ("good") |ch| try s.key(.{ .bytes = &[1]u8{ch} });
+    try s.key(.enter);
+    try std.testing.expect(waitUntil(&s, .phase, Phase.done));
+    try std.testing.expect(!s.cancelled);
+}
+
+test "Backspace edits what kinit receives" {
+    var s: Session = .{ .kinit_cmd = fake_kinit, .principal = "alice@X" };
+    s.start() catch return error.SkipZigTest;
+    defer s.deinit();
+    try std.testing.expect(waitUntil(&s, .text, "Password for alice@X:"));
+    for ("goox") |ch| try s.key(.{ .bytes = &[1]u8{ch} });
+    try s.key(.{ .bytes = "\x7f" });
+    try s.key(.{ .bytes = "\x7f" });
+    try s.key(.{ .bytes = "o" });
+    try s.key(.{ .bytes = "d" });
+    try std.testing.expectEqual(@as(usize, 4), s.stars);
+    try s.key(.enter);
+    try std.testing.expect(waitUntil(&s, .phase, Phase.done));
+}
+
+test "a command that does not exist shows the shell's message and offers a retry" {
+    var s: Session = .{ .kinit_cmd = "no-such-kinit-wl-krb", .principal = "alice@X" };
+    s.start() catch return error.SkipZigTest;
+    defer s.deinit();
+    try std.testing.expect(waitUntil(&s, .phase, Phase.failed));
+    try std.testing.expect(screenHas(&s, "not found"));
+    try std.testing.expect(screenHas(&s, retry_hint));
+}
+
+test "Ctrl+C reaches kinit (it ends), Esc only marks the window cancelled" {
+    var s: Session = .{ .kinit_cmd = "echo ready; sleep 30", .principal = "" };
+    s.start() catch return error.SkipZigTest;
+    defer s.deinit();
+    try std.testing.expect(waitUntil(&s, .text, "ready")); // it has its terminal now
+    try s.key(.{ .bytes = "\x03" });
+    try std.testing.expect(waitUntil(&s, .phase, Phase.failed));
+    try s.key(.cancel);
+    try std.testing.expect(s.cancelled);
+}
+
+test "an interactive program with echo gets its echo back on screen, no stars" {
+    var s: Session = .{ .kinit_cmd = "sh -c 'printf \"Token: \"; read t; echo \"ok $t\"' kinit", .principal = "" };
+    s.start() catch return error.SkipZigTest;
+    defer s.deinit();
+    try std.testing.expect(waitUntil(&s, .text, "Token:"));
+    try s.key(.{ .bytes = "7" });
+    try s.key(.{ .bytes = "1" });
+    try std.testing.expectEqual(@as(usize, 0), s.view().stars); // echo is on: the terminal shows it
+    try std.testing.expect(waitUntil(&s, .text, "Token: 71"));
+    try s.key(.enter);
+    try std.testing.expect(waitUntil(&s, .text, "ok 71"));
+}
+
+test "layout and render: opaque, dark screen in a bezel, stars and cursor stay inside" {
     var font = try text.Font.open();
     defer font.close();
     const lay = layout(&font);
-    try std.testing.expect(lay.w > 300 and lay.w < 500 and lay.h > 60 and lay.h < 140);
+    try std.testing.expect(lay.w > 400 and lay.w < 700 and lay.h > 80 and lay.h < 200);
     const px = try std.testing.allocator.alloc(u32, @intCast(lay.w * lay.h));
     defer std.testing.allocator.free(px);
     const s = draw.Surface.init(px, lay.w, lay.h);
 
-    var f: Form = .{ .principal = "a-very-long-principal-name-that-will-not-fit-into-the-window@EXAMPLE.ORG" };
-    var cmdb: [200]u8 = undefined;
-    f.push(f.command(&cmdb));
-    f.password.insert("0123456789012345678901234567890123456789012345678901234567890123456789");
-    render(s, &font, &f);
+    var scr: term.Screen = .{};
+    scr.hint("$ kinit a-very-long-principal-name-that-will-not-fit-into-the-window@EXAMPLE.ORG\r\n");
+    scr.feed("Password for a-very-long-principal-name@EXAMPLE.ORG: ");
+    render(s, &font, .{ .scr = &scr, .cursor = true, .stars = 500 });
     for (px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
-    f.push("kinit: Preauthentication failed while getting initial credentials, try again later");
-    f.busy = true;
-    render(s, &font, &f);
     // The bezel is grey, the screen dark.
     try std.testing.expectEqual(col_bezel, s.get(bezel - 4, @divFloor(lay.h, 2)));
     try std.testing.expectEqual(col_screen, s.get(lay.w - bezel - 2, lay.h - bezel - 2));
+}
+
+test "render: a character the font lacks does not move the rest of the line" {
+    var font = try text.Font.open();
+    defer font.close();
+    const lay = layout(&font);
+    const a = try std.testing.allocator.alloc(u32, @intCast(lay.w * lay.h));
+    defer std.testing.allocator.free(a);
+    const b = try std.testing.allocator.alloc(u32, @intCast(lay.w * lay.h));
+    defer std.testing.allocator.free(b);
+    var s1: term.Screen = .{};
+    var s2: term.Screen = .{};
+    s1.feed("ab\u{4e2d}cd"); // a CJK character: not in the font
+    s2.feed("ab?cd");
+    render(draw.Surface.init(a, lay.w, lay.h), &font, .{ .scr = &s1, .cursor = false });
+    render(draw.Surface.init(b, lay.w, lay.h), &font, .{ .scr = &s2, .cursor = false });
+    // "d" is in the same place in both: compare the column of cell 4.
+    const x0 = bezel + pad + 4 * lay.cw;
+    var same = true;
+    var y: i32 = bezel + pad;
+    while (y < bezel + pad + lay.rh) : (y += 1) {
+        var x: i32 = x0;
+        while (x < x0 + lay.cw) : (x += 1) {
+            if (a[@intCast(y * lay.w + x)] != b[@intCast(y * lay.w + x)]) same = false;
+        }
+    }
+    try std.testing.expect(same);
 }
 
 test "xkbcommon: the layout decides what a key types" {

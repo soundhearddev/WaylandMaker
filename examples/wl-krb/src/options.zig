@@ -28,6 +28,11 @@ pub const usage =
     \\                         ticket cache, else $USER)
     \\      --login-cmd CMD    use this instead of wl-krb's own password window, e.g. a small terminal
     \\                         with kinit in it; {principal} is replaced by the (quoted) principal
+    \\      --prompt-cmd CMD   ask for the password with this program instead of wl-krb's own window;
+    \\                         it must print the password on stdout (exit status != 0 = cancelled);
+    \\                         {prompt} = "Password for alice@REALM: ", {principal}, both quoted. Also what
+    \\                         runs if the own window cannot be opened (then: fuzzel, if installed)
+    \\                         e.g. 'fuzzel --dmenu --prompt-only={prompt} --password'
     \\
     \\automatic renewal (can also be switched in the menu):
     \\      --auto-renew       start with it on
@@ -69,6 +74,7 @@ pub const Options = struct {
     kinit_cmd: [:0]const u8 = "kinit",
     principal: ?[:0]const u8 = null,
     login_cmd: ?[:0]const u8 = null,
+    prompt_cmd: ?[:0]const u8 = null,
     destroy_cmd: [:0]const u8 = "kdestroy",
     auto_renew: bool = false,
     renew_before_min: u32 = 30,
@@ -124,6 +130,9 @@ pub fn parse(it: anytype) Error!Options {
         } else if (try value(arg, "", "--login-cmd", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.login_cmd = v;
+        } else if (try value(arg, "", "--prompt-cmd", it)) |v| {
+            if (v.len == 0) return error.InvalidValue;
+            o.prompt_cmd = v;
         } else if (try value(arg, "", "--destroy-cmd", it)) |v| {
             if (v.len == 0) return error.InvalidValue;
             o.destroy_cmd = v;
@@ -245,4 +254,12 @@ test "errors" {
     try std.testing.expectError(error.InvalidValue, run(&.{ "--demo", "bogus" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "--size", "15" }));
     try std.testing.expectError(error.InvalidValue, run(&.{ "--menu-dir", "" }));
+}
+
+test "--prompt-cmd" {
+    const o = try run(&.{ "--prompt-cmd", "fuzzel --dmenu --prompt-only={prompt} --password" });
+    try std.testing.expectEqualStrings("fuzzel --dmenu --prompt-only={prompt} --password", o.prompt_cmd.?);
+    try std.testing.expect((try run(&.{})).prompt_cmd == null);
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--prompt-cmd=" }));
+    try std.testing.expectError(error.MissingValue, run(&.{"--prompt-cmd"}));
 }

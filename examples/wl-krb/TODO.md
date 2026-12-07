@@ -12,7 +12,7 @@ Entscheidung von dir: kleines Icon in der Ecke oder kein Icon?
 - [ ] Ohne Buttons und Hinweistext, nur Enter und Esc.
 - [ ] Fehler kommen als eine Zeile in der Beschriftung statt als roter Block.
 - [ ] Schmaler, normale Schrift, strenger Window-Maker-/NeXT-Rahmen.
-- [ ] Origineller sein (villeicht wirkliches $TERMINAL fenster klein mit dem login promt für USER@REALM)
+- [x] Origineller sein: erledigt, kinit läuft jetzt auf einem echten PTY im NeXT-Rahmen (siehe README, „The password window“). Fallback: --prompt-cmd / fuzzel.
 
 
 ## 3. Linksklick soll nichts auslösen
@@ -28,5 +28,5 @@ Das geht mit dem jetzigen Compositor nicht. Das DockApp-Menü kennt nur EXEC, SH
 - [ ] Variante B: ohne Compositor-Änderung. Die Infos nur noch im Untermenü „Details“, damit das Hauptmenü sauber bleibt. Die Zeilen bleiben dort klickbar.
 Entscheidung von dir: A (Compositor anfassen) oder B?
 ## 5. Sonstiges
-- [ ] Passwortfenster: keine Tastenwiederholung (Backspace gedrückt halten löscht nur ein Zeichen).
+- [x] Passwortfenster: Tastenwiederholung (Rate und Verzögerung vom Compositor, wl_keyboard.repeat_info).
 

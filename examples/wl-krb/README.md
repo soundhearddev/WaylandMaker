@@ -35,6 +35,27 @@ Refresh
   ccache type (FILE, KCM, KEYRING, DIR); every 20 s (`-i`) and on `SIGUSR1`. No Kerberos is linked in.
 * Tile colours: black time = valid, orange = under 15 min, red = expired; the bar is what is left of the lifetime.
 
+## The password window
+
+"Get new ticket" runs your `kinit` on a **real pseudo-terminal** and shows it in a small NeXT-style window
+(`app_id` `wl-krb-password`, so a window rule can float and place it). Nothing about kinit is faked: the
+prompt, the error messages, a second factor or a "password expired, new password" dialog are all kinit's own
+output and work as in any terminal. What wl-krb adds: the terminal does not echo a password, so it draws one
+`*` per typed character while the terminal has its echo off. Typing, Backspace (with key repeat), Ctrl+C / D / U / W
+go to kinit. **Enter** sends the line, **Esc** closes the window. If kinit fails, its message stays on the
+screen and **Enter** tries again.
+
+If the window cannot be had (no pty, no compositor, no font, ...), the same login runs through a **prompt
+command**: `--prompt-cmd`, else `fuzzel` if it is installed. The command prints the password on stdout (exit
+status != 0 = cancelled); `{prompt}` (`Password for alice@REALM: `) and `{principal}` are replaced, already
+quoted. After a refusal it asks again (3 tries) with kinit's message in front. Giving `--prompt-cmd` yourself
+uses it **instead of** the window:
+
+    wl-krb --prompt-cmd 'fuzzel --dmenu --prompt-only={prompt} --password'
+
+`--login-cmd` (your own terminal with kinit) still wins over both. `--principal`, `--login-cmd` and
+`--prompt-cmd` also reach the menu entries.
+
 The tile's name is the `app_id` suffix (`dockapp:<name>`, default `wl-krb`); the menu file has the same name.
 "Keep Icon" saves the command `<name>`, so name the program the same.
 

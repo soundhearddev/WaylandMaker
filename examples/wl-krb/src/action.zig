@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 
 const std = @import("std");
+const askpass = @import("askpass.zig");
 const job = @import("job.zig");
 const krb = @import("krb.zig");
 const log = @import("log.zig");
@@ -140,14 +141,128 @@ test "expand replaces {principal}" {
     try std.testing.expect(expand(&tiny, "{principal}", "toolong") == null);
 }
 
-/// "Get new ticket": our own password window, then kinit with the password on its stdin.
-fn getNewTicket(o: options.Options, exe: []const u8) u8 {
+/// The text before the password field: "Password for alice@EXAMPLE.ORG: ".
+fn passwordPrompt(buf: []u8, principal: []const u8) []const u8 {
+    if (principal.len == 0) return "Password: ";
+    return std.fmt.bufPrint(buf, "Password for {s}: ", .{principal}) catch "Password: ";
+}
+
+/// Tell what happened, like at the end of every action.
+fn reportLogin(body: *menufile.Text, exe: []const u8) void {
+    statusLine(body);
+    log.info("result: {s}", .{body.slice()});
+    notify(body.slice(), false);
+    poke(exe, c.SIGUSR1, "read the tickets again");
+}
+
+/// Password through a prompt command (--prompt-cmd, or the fallback): ask, run
+/// `kinit` with the password on its stdin, and ask again (up to 3 times) if kinit refused.
+fn promptCmdLogin(o: options.Options, exe: []const u8, tmpl: []const u8, principal: []const u8) u8 {
     const st = &menufile.en;
-    var font = text.Font.open() catch {
-        log.err("cannot start FreeType: no password window", .{});
+    var body: menufile.Text = .{};
+    body.raw(st.new_ticket);
+    body.raw(": ");
+
+    var q: [512]u8 = undefined;
+    var kcmd: [1100:0]u8 = undefined;
+    const kline = if (principal.len > 0)
+        std.fmt.bufPrintZ(&kcmd, "{s} {s}", .{ o.kinit_cmd, menufile.shq(&q, principal) })
+    else
+        std.fmt.bufPrintZ(&kcmd, "{s}", .{o.kinit_cmd});
+    const kinit_line = kline catch {
+        log.err("the kinit command is too long", .{});
         return 1;
     };
-    defer font.close();
+
+    var last: [160]u8 = undefined;
+    var last_len: usize = 0;
+    var attempt: u8 = 0;
+    while (attempt < 3) : (attempt += 1) {
+        var pb: [200]u8 = undefined;
+        var shown: [400]u8 = undefined;
+        const base = passwordPrompt(&pb, principal);
+        // What kinit said last time goes in front, so a second try knows why.
+        const prompt_text = if (last_len > 0)
+            std.fmt.bufPrint(&shown, "{s} - {s}", .{ last[0..last_len], base }) catch base
+        else
+            base;
+
+        var pw: [256]u8 = undefined;
+        defer std.crypto.secureZero(u8, &pw);
+        const typed = switch (askpass.ask(tmpl, prompt_text, principal, &pw)) {
+            .password => |p| p,
+            .cancelled => {
+                log.info("cancelled", .{});
+                return 0;
+            },
+            .failed => {
+                log.err("the prompt command could not be run: {s}", .{tmpl});
+                body.raw(st.notify_failed);
+                body.raw(" (no password prompt)");
+                notify(body.slice(), true);
+                return 1;
+            },
+        };
+
+        var input: [258]u8 = undefined;
+        defer std.crypto.secureZero(u8, &input);
+        if (typed.len + 1 > input.len) continue;
+        @memcpy(input[0..typed.len], typed);
+        input[typed.len] = '\n';
+        _ = c.signal(c.SIGPIPE, c.SIG_IGN);
+        log.info("running: {s}", .{kinit_line});
+        var j: job.Job = .{};
+        if (!j.startInput(kinit_line, input[0 .. typed.len + 1])) {
+            log.err("could not run '{s}'", .{kinit_line});
+            body.raw(st.notify_failed);
+            notify(body.slice(), true);
+            return 1;
+        }
+        var res: ?job.Result = null;
+        var waited_ms: u32 = 0;
+        while (res == null) {
+            res = j.poll();
+            if (res != null) break;
+            _ = c.usleep(50_000);
+            waited_ms += 50;
+            if (waited_ms > 60_000) {
+                j.abandon();
+                break;
+            }
+        }
+        const r = res orelse {
+            log.err("'{s}' did not end within 60 s", .{kinit_line});
+            body.raw(st.notify_failed);
+            notify(body.slice(), true);
+            return 1;
+        };
+        if (r.ok) {
+            reportLogin(&body, exe);
+            return 0;
+        }
+        log.warn("kinit failed (exit {d}){s}{s}", .{ r.code, if (r.text().len > 0) ": " else "", r.text() });
+        const msg = if (r.text().len > 0) r.text() else "kinit: failed";
+        last_len = @min(msg.len, last.len);
+        @memcpy(last[0..last_len], msg[0..last_len]);
+    }
+
+    body.raw(st.notify_failed);
+    if (last_len > 0) {
+        body.raw(" (");
+        body.raw(last[0..last_len]);
+        body.raw(")");
+    }
+    log.info("result: {s}", .{body.slice()});
+    notify(body.slice(), true);
+    poke(exe, c.SIGUSR1, "read the tickets again");
+    return 1;
+}
+
+/// "Get new ticket": wl-krb's own window with kinit running on a terminal in it.
+/// If that window cannot be had (no pty, no compositor, no font, ...), the same
+/// login through a prompt command (--prompt-cmd, else fuzzel if it is installed).
+fn getNewTicket(o: options.Options, exe: []const u8) u8 {
+    const st = &menufile.en;
 
     // Who it is for: --principal, else the principal of the cache, else the user name.
     var snap: krb.Snapshot = undefined;
@@ -180,32 +295,44 @@ fn getNewTicket(o: options.Options, exe: []const u8) u8 {
             return 1;
         };
         if (!res.ok) log.warn("login command ended with exit {d}{s}{s}", .{ res.code, if (res.text().len > 0) ": " else "", res.text() });
-        statusLine(&body);
-        log.info("result: {s}", .{body.slice()});
-        notify(body.slice(), false);
-        poke(exe, c.SIGUSR1, "read the tickets again");
+        reportLogin(&body, exe);
         return if (res.ok) 0 else 1;
     }
-    const outcome = prompt.run(&font, o.kinit_cmd, principal) catch |err| {
-        log.err("cannot open the password window: {t}", .{err});
-        body.raw(st.notify_failed);
-        body.raw(" (no password window)");
-        notify(body.slice(), true);
-        return 1;
-    };
-    switch (outcome) {
-        .cancelled => {
-            log.info("cancelled", .{});
-            return 0;
-        },
-        .ok => {
-            statusLine(&body);
-            log.info("result: {s}", .{body.slice()});
-            notify(body.slice(), false);
-            poke(exe, c.SIGUSR1, "read the tickets again");
-            return 0;
-        },
+
+    // --prompt-cmd: asked for, so no window of ours.
+    if (o.prompt_cmd) |tmpl| return promptCmdLogin(o, exe, tmpl, principal);
+
+    if (text.Font.open()) |f0| {
+        var font = f0;
+        defer font.close();
+        if (prompt.run(&font, o.kinit_cmd, principal)) |outcome| {
+            switch (outcome) {
+                .cancelled => {
+                    log.info("cancelled", .{});
+                    return 0;
+                },
+                .ok => {
+                    reportLogin(&body, exe);
+                    return 0;
+                },
+            }
+        } else |err| {
+            log.warn("the password window is not possible here ({t})", .{err});
+        }
+    } else |_| {
+        log.warn("cannot start FreeType: no password window", .{});
     }
+
+    // The window did not work: the same through another program.
+    if (askpass.detect()) |tmpl| {
+        log.info("using the fallback prompt command: {s}", .{tmpl});
+        return promptCmdLogin(o, exe, tmpl, principal);
+    }
+    log.err("no password prompt left: install fuzzel or give --prompt-cmd", .{});
+    body.raw(st.notify_failed);
+    body.raw(" (no password window)");
+    notify(body.slice(), true);
+    return 1;
 }
 
 /// Returns the process exit status.
@@ -279,4 +406,18 @@ test "isShortLived tells menu entries from the DockApp" {
     try std.testing.expect(isShortLived("wl-krb\x00--print-menu\x00"));
     try std.testing.expect(!isShortLived("/x/wl-krb\x00-i\x0030\x00--menu-dir\x00/x\x00"));
     try std.testing.expect(!isShortLived("wl-krb\x00"));
+}
+
+test "promptCmdLogin: asks again with kinit's message in front, then works" {
+    // The prompt command answers "bad" first; once the prompt carries kinit's complaint, "good".
+    const o: options.Options = .{ .kinit_cmd = "sh -c 'read pw; [ \"$pw\" = good ] || { echo \"kinit: Preauthentication failed\" >&2; exit 1; }' kinit" };
+    const asker = "case {prompt} in *failed*) echo good;; *) echo bad;; esac";
+    try std.testing.expectEqual(@as(u8, 0), promptCmdLogin(o, "wl-krb-no-such-process", asker, "alice@X"));
+}
+
+test "promptCmdLogin: cancelled, wrong three times, prompt command missing" {
+    const o: options.Options = .{ .kinit_cmd = "sh -c 'read pw; [ \"$pw\" = good ] || exit 1' kinit" };
+    try std.testing.expectEqual(@as(u8, 0), promptCmdLogin(o, "wl-krb-no-such-process", "exit 1", "alice@X")); // Esc
+    try std.testing.expectEqual(@as(u8, 1), promptCmdLogin(o, "wl-krb-no-such-process", "echo bad", "alice@X"));
+    try std.testing.expectEqual(@as(u8, 1), promptCmdLogin(o, "wl-krb-no-such-process", "no-such-prompt-program", "alice@X"));
 }

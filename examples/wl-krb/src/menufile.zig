@@ -66,6 +66,11 @@ pub const Opts = struct {
     renew_cmd: []const u8 = "kinit -R",
     kinit_cmd: []const u8 = "kinit",
     destroy_cmd: []const u8 = "kdestroy",
+    /// Who "Get new ticket" is for, the user's own login / prompt programs: all of them
+    /// have to reach the menu entry (it is a separate process).
+    principal: ?[]const u8 = null,
+    login_cmd: ?[]const u8 = null,
+    prompt_cmd: ?[]const u8 = null,
     /// The program's own file name (the process name the actions look for).
     exe: []const u8 = "wl-krb",
     /// Its full path: the menu entries run `<exe_path> --action ...`.
@@ -167,6 +172,9 @@ fn actionCmd(buf: []u8, a: options.Action, o: Opts) []const u8 {
     if (!std.mem.eql(u8, o.renew_cmd, d.renew_cmd)) add(buf, &n, " --renew-cmd {s}", .{shq(&q, o.renew_cmd)});
     if (!std.mem.eql(u8, o.kinit_cmd, d.kinit_cmd)) add(buf, &n, " --kinit-cmd {s}", .{shq(&q, o.kinit_cmd)});
     if (!std.mem.eql(u8, o.destroy_cmd, d.destroy_cmd)) add(buf, &n, " --destroy-cmd {s}", .{shq(&q, o.destroy_cmd)});
+    if (o.principal) |v| add(buf, &n, " --principal {s}", .{shq(&q, v)});
+    if (o.login_cmd) |v| add(buf, &n, " --login-cmd {s}", .{shq(&q, v)});
+    if (o.prompt_cmd) |v| add(buf, &n, " --prompt-cmd {s}", .{shq(&q, v)});
     return buf[0..n];
 }
 
@@ -408,4 +416,15 @@ test "write: file appears, is replaced whole" {
     var got: [16]u8 = undefined;
     const n = c.fread(&got, 1, got.len, f);
     try std.testing.expectEqualStrings("two\n", got[0..n]);
+}
+
+test "the user's own principal and login / prompt programs reach the menu entries" {
+    var b: [1024]u8 = undefined;
+    const plain = actionCmd(&b, .new, .{});
+    try std.testing.expect(std.mem.indexOf(u8, plain, "--principal") == null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "--prompt-cmd") == null);
+    const line = actionCmd(&b, .new, .{ .principal = "bob@X.ORG", .login_cmd = "foot kinit {principal}", .prompt_cmd = "fuzzel --dmenu --prompt-only={prompt}" });
+    try std.testing.expect(std.mem.indexOf(u8, line, " --principal 'bob@X.ORG'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, " --login-cmd 'foot kinit {principal}'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, " --prompt-cmd 'fuzzel --dmenu --prompt-only={prompt}'") != null);
 }
