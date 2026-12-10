@@ -56,6 +56,7 @@
 #include <winpr/synch.h>
 #include <winpr/winpr.h>
 
+#include <freerdp/codec/color.h>
 #include <freerdp/codec/rfx.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/crypto/privatekey.h>
@@ -473,7 +474,14 @@ static struct {
     struct ext_image_copy_capture_session_v1 *session;
     struct ext_image_copy_capture_frame_v1 *frame;
     uint32_t pend_w, pend_h, pend_fmt;
+    int pend_rank;          // how much the offered format is liked; -1: none yet
+    char offered[200];      // the formats the compositor offered, for the log
     bool fmt_ok;
+    uint32_t fmt;           // wl_shm format of the buffer in use
+    bool convert;           // 10-bit source: copy to an 8-bit picture first
+    uint8_t *conv;          // that picture (BGRX)
+    size_t conv_len;
+    uint32_t rfx_fmt;       // pixel format of what goes to the encoder
     uint32_t w, h, stride; // size of the buffer in use
     struct wl_buffer *buffer;
     uint8_t *pixels;
@@ -626,6 +634,9 @@ static void release_all_keys(void) {
 // ---- Wayland: capture -------------------------------------------------------------------------
 
 static void destroy_buffer(void) {
+    free(A.conv);
+    A.conv = NULL;
+    A.conv_len = 0;
     if (A.buffer) wl_buffer_destroy(A.buffer);
     if (A.pixels) munmap(A.pixels, A.pixels_len);
     A.buffer = NULL;
@@ -658,6 +669,17 @@ static bool make_buffer(uint32_t w, uint32_t h, uint32_t fmt) {
     A.w = w;
     A.h = h;
     A.stride = stride;
+    A.fmt = fmt;
+    A.convert = (fmt == WL_SHM_FORMAT_XRGB2101010 || fmt == WL_SHM_FORMAT_XBGR2101010);
+    // What the encoder reads: the capture itself, or the 8-bit copy of it.
+    // Memory order B,G,R,x is BGRX32; R,G,B,x is RGBX32.
+    A.rfx_fmt = (fmt == WL_SHM_FORMAT_XBGR8888 || fmt == WL_SHM_FORMAT_ABGR8888) ? PIXEL_FORMAT_RGBX32
+                                                                                  : PIXEL_FORMAT_BGRX32;
+    if (A.convert) {
+        A.conv_len = len;
+        A.conv = calloc(1, len);
+        if (!A.conv) return false;
+    }
     return A.buffer != NULL;
 }
 
@@ -679,13 +701,34 @@ static void peer_frame_ready(void); // the RDP half, below
 
 static void sess_buffer_size(void *d, struct ext_image_copy_capture_session_v1 *s, uint32_t w, uint32_t h) {
     (void)d; (void)s;
+    // First event of a round of constraints: start the list afresh.
     A.pend_w = w;
     A.pend_h = h;
+    A.pend_rank = -1;
+    A.fmt_ok = false;
+    A.offered[0] = 0;
 }
+// How much a capture format is liked: 8-bit ones are read as they are, the
+// 10-bit ones are converted (convert_rect). Anything else is not usable.
+static int format_rank(uint32_t fmt) {
+    switch (fmt) {
+    case WL_SHM_FORMAT_XRGB8888: return 6;
+    case WL_SHM_FORMAT_ARGB8888: return 5;
+    case WL_SHM_FORMAT_XBGR8888: return 4;
+    case WL_SHM_FORMAT_ABGR8888: return 3;
+    case WL_SHM_FORMAT_XRGB2101010: return 2;
+    case WL_SHM_FORMAT_XBGR2101010: return 1;
+    default: return -1;
+    }
+}
+
 static void sess_shm_format(void *d, struct ext_image_copy_capture_session_v1 *s, uint32_t fmt) {
     (void)d; (void)s;
-    // Both are B,G,R,(A|X) bytes in memory on a little-endian machine.
-    if (fmt == WL_SHM_FORMAT_XRGB8888 || (fmt == WL_SHM_FORMAT_ARGB8888 && !A.fmt_ok)) {
+    size_t n = strlen(A.offered);
+    if (n + 12 < sizeof A.offered) snprintf(A.offered + n, sizeof A.offered - n, "%s0x%08x", n ? " " : "", fmt);
+    int r = format_rank(fmt);
+    if (r > A.pend_rank) {
+        A.pend_rank = r;
         A.pend_fmt = fmt;
         A.fmt_ok = true;
     }
@@ -700,11 +743,12 @@ static void peer_size_changed(void); // the RDP half, below
 static void sess_done(void *d, struct ext_image_copy_capture_session_v1 *s) {
     (void)d; (void)s;
     if (!A.fmt_ok) {
-        LOGE("the compositor offers no XRGB8888/ARGB8888 buffer for screen capture");
+        LOGE("the compositor offers no capture format this server can read; offered (wl_shm codes): %s",
+             A.offered[0] ? A.offered : "none");
         g_running = 0;
         return;
     }
-    if (!A.buffer || A.pend_w != A.w || A.pend_h != A.h) {
+    if (!A.buffer || A.pend_w != A.w || A.pend_h != A.h || A.pend_fmt != A.fmt) {
         uint32_t old_w = A.w, old_h = A.h;
         if (!make_buffer(A.pend_w, A.pend_h, A.pend_fmt)) {
             LOGE("cannot make a %ux%u capture buffer", A.pend_w, A.pend_h);
@@ -927,6 +971,24 @@ static BOOL on_xmouse(rdpInput *in, UINT16 flags, UINT16 x, UINT16 y) {
 
 // ---- RDP: picture -----------------------------------------------------------------------------
 
+// 10-bit capture to 8-bit BGRX, for the rectangle the encoder is going to read.
+static void convert_rect(int x1, int y1, int x2, int y2) {
+    bool xbgr = A.fmt == WL_SHM_FORMAT_XBGR2101010;
+    for (int y = y1; y < y2; y++) {
+        const uint32_t *src = (const uint32_t *)(A.pixels + (size_t)y * A.stride) + x1;
+        uint8_t *dst = A.conv + (size_t)y * A.stride + (size_t)x1 * 4;
+        for (int x = x1; x < x2; x++, src++, dst += 4) {
+            uint32_t p = *src;
+            uint32_t hi = (p >> 20) & 0x3FF, g = (p >> 10) & 0x3FF, lo = p & 0x3FF;
+            uint32_t r = xbgr ? lo : hi, b = xbgr ? hi : lo;
+            dst[0] = (uint8_t)(b >> 2);
+            dst[1] = (uint8_t)(g >> 2);
+            dst[2] = (uint8_t)(r >> 2);
+            dst[3] = 0xFF;
+        }
+    }
+}
+
 static bool send_picture(PeerCtx *pc, const RFX_RECT *rect) {
     rdpUpdate *update = pc->_p.update;
     rdpSettings *st = pc->_p.settings;
@@ -936,7 +998,7 @@ static bool send_picture(PeerCtx *pc, const RFX_RECT *rect) {
     Stream_SetPosition(pc->s, 0);
     // The whole picture is the source; only the damaged rectangle becomes
     // tiles in the message (the way FreeRDP's own shadow server does it).
-    if (!rfx_compose_message(pc->rfx, pc->s, rect, 1, A.pixels, A.w, A.h, A.stride)) return false;
+    if (!rfx_compose_message(pc->rfx, pc->s, rect, 1, A.convert ? A.conv : A.pixels, A.w, A.h, A.stride)) return false;
 
     cmd.cmdType = CMDTYPE_STREAM_SURFACE_BITS;
     cmd.skipCompression = TRUE;
@@ -979,6 +1041,7 @@ static void peer_frame_ready(void) {
         if (x2 <= x1 || y2 <= y1) return;
         r.x = (UINT16)x1; r.y = (UINT16)y1; r.width = (UINT16)(x2 - x1); r.height = (UINT16)(y2 - y1);
     }
+    if (A.convert) convert_rect(r.x, r.y, r.x + r.width, r.y + r.height);
     if (!send_picture(pc, &r)) peer_drop("sending the picture failed");
 }
 
@@ -1010,6 +1073,7 @@ static BOOL peer_post_connect(freerdp_peer *client) {
         client->context->update->DesktopResize(client->context);
     }
     rfx_context_reset(pc->rfx, A.w, A.h);
+    rfx_context_set_pixel_format(pc->rfx, A.rfx_fmt);
     pc->sent_w = A.w;
     pc->sent_h = A.h;
     return TRUE;
@@ -1249,6 +1313,7 @@ static int serve(void) {
 // ---- start up ------------------------------------------------------------------------------------
 
 static int setup_wayland(void) {
+    A.pend_rank = -1;
     A.dpy = wl_display_connect(NULL);
     if (!A.dpy) {
         LOGE("cannot connect to the compositor (WAYLAND_DISPLAY=%s)", getenv("WAYLAND_DISPLAY") ? getenv("WAYLAND_DISPLAY") : "(unset)");
@@ -1356,6 +1421,12 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    // Started by the compositor, stderr goes nowhere: the log is a file then.
+    static char default_log[4200];
+    if (!O.log_file && !isatty(2)) {
+        snprintf(default_log, sizeof default_log, "%s/wmaker-rdp.log", O.state_dir);
+        O.log_file = default_log;
+    }
     if (O.log_file) {
         int fd = open(O.log_file, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
         if (fd >= 0) g_log = fdopen(fd, "a");

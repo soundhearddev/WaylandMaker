@@ -120,7 +120,7 @@ pub const Rdp = struct {
             // kernel reaps it, see process.zig, so a dead one is gone).
             if (kill(pid, 0) != 0) {
                 r.pid = null;
-                log.warn("wmaker-rdp ended by itself; its log says why: {s}/rdp/wmaker-rdp.log", .{configDir(&r.server.wm.cfg)});
+                log.warn("wmaker-rdp ended by itself; its log (wmaker-rdp.log in the rdp directory next to config.lua, else ~/.config/wmaker-wl/rdp) says why", .{});
                 return 0;
             }
             r.arm(watch_ms);
@@ -128,8 +128,10 @@ pub const Rdp = struct {
         return 0;
     }
 
-    fn configDir(cfg: *const model.config.Config) []const u8 {
-        return std.fs.path.dirname(cfg.config_file) orelse ".";
+    /// The directory of the config file, or null when there is none.
+    fn configDir(cfg: *const model.config.Config) ?[]const u8 {
+        if (!std.mem.startsWith(u8, cfg.config_file, "/")) return null;
+        return std.fs.path.dirname(cfg.config_file);
     }
 
     fn settingsSig(cfg: *const model.config.Config) u64 {
@@ -174,19 +176,19 @@ pub const Rdp = struct {
             log.err("wmaker-rdp not found: build with `zig build -Drdp=true` (needs FreeRDP 3), see docs/RDP.md", .{});
             return;
         };
-        const state_dir = std.fmt.allocPrint(a, "{s}/rdp", .{configDir(cfg)}) catch return;
-        const log_file = std.fmt.allocPrint(a, "{s}/wmaker-rdp.log", .{state_dir}) catch return;
         const port = std.fmt.allocPrint(a, "{d}", .{cfg.rdp_port}) catch return;
 
         var argv: std.ArrayList([]const u8) = .empty;
-        const fixed = [_][]const u8{
-            exe,
-            "--listen", cfg.rdp_address,
-            "--port",   port,
-            "--state-dir", state_dir,
-            "--log",    log_file,
-        };
+        const fixed = [_][]const u8{ exe, "--listen", cfg.rdp_address, "--port", port };
         argv.appendSlice(a, &fixed) catch return;
+        // Next to config.lua when there is one; without a config file
+        // ("(built-in defaults)" is no path) the helper uses
+        // ~/.config/wmaker-wl/rdp, the same place `wmaker-rdp --add-user` does.
+        if (configDir(cfg)) |dir| {
+            const state_dir = std.fmt.allocPrint(a, "{s}/rdp", .{dir}) catch return;
+            argv.append(a, "--state-dir") catch return;
+            argv.append(a, state_dir) catch return;
+        }
         // The helper's keymap is the compositor's, so that the keys of the
         // remote side mean what they would on this keyboard.
         const optional = [_]struct { []const u8, []const u8 }{
@@ -204,7 +206,7 @@ pub const Rdp = struct {
 
         r.pid = proc.spawnPid(argv.items) orelse return;
         r.sig = settingsSig(cfg);
-        log.info("RDP service started on {s}:{d} (log: {s})", .{ cfg.rdp_address, cfg.rdp_port, log_file });
+        log.info("RDP service started on {s}:{d}", .{ cfg.rdp_address, cfg.rdp_port });
         r.arm(watch_ms);
     }
 
