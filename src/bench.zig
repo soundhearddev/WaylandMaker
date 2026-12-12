@@ -17,7 +17,26 @@
 //   animation     motion.visualState for every window, as one animated frame
 //                 asks for it: all windows moving (a spring restarts on every
 //                 call) and all at rest (the common case while only one window
-//                 changes)
+//                 changes); also with the windows spread over four outputs
+//   config        running config.lua: the built-in default config alone, and
+//                 with a user file of a few dozen options and key bindings on
+//                 top (the Lua part of the startup time and of a SIGHUP reload;
+//                 no file reading, no icon directories)
+//   hotplug       a monitor unplugged and plugged in again through the real
+//                 manage pass (windows spread over four outputs, animations
+//                 on): the pass that moves its windows away and the pass that
+//                 gives them back, and the same five times within a second,
+//                 where the monitor settle time folds it into one change
+//   text          Pango/Cairo as the menus and the Dock use them (wm_text.c,
+//                 gfx.measureText): drawing short strings in three and in five
+//                 faces taken in turn (the faces of the config: menu title,
+//                 menu, Dock label, logo, number), measuring a known string,
+//                 measuring a new one
+//   log           what one log call costs before anything is printed: a
+//                 `debug` message the filter drops, the scope lookup of a
+//                 filter with rules, and the flight recorder (trace.zig)
+//                 formatting an `info` message into its ring. Printing to
+//                 stderr is not timed (that is the terminal's or journal's cost)
 //
 // What it does NOT measure: real clients, frame times, missed deadlines,
 // rendering, the Dock, the requests sent to the clients. Numbers from here say "the model is not the
@@ -65,6 +84,10 @@ const perf = @import("perf.zig");
 const motion = @import("motion.zig");
 const config = @import("config.zig");
 const fileutil = @import("fileutil.zig");
+const log = @import("log.zig");
+const trace = @import("trace.zig");
+const manage = @import("manage.zig");
+const gfx = @import("gfx.zig");
 
 var dummy_byte: u8 = 0;
 
@@ -435,6 +458,251 @@ fn animSetup(m: *Model, moving: bool) !AnimCtx {
     return c;
 }
 
+/// `animSetup` with the windows spread over all outputs (placeSpread).
+fn animSetupSpread(m: *Model, moving: bool) !AnimCtx {
+    try m.placeSpread();
+    m.wm.cfg.animations = true;
+    for (m.wins) |w| w.opened = true;
+    var c: AnimCtx = .{ .m = m, .moving = false };
+    try runVisual(&c);
+    c.moving = moving;
+    return c;
+}
+
+/// The log cases: a filter and a message to test against it, as logFn does
+/// it (log.zig), without the printing.
+const LogCtx = struct { filter: log.Filter, level: std.log.Level, scope: []const u8, sink: usize = 0 };
+
+fn runLogFilter(c: *LogCtx) !void {
+    // Sixteen calls per sample: one is below the timer's resolution.
+    for (0..16) |_| {
+        c.sink +%= @intFromBool(c.filter.allows(c.level, c.scope));
+        std.mem.doNotOptimizeAway(&c.filter);
+    }
+}
+
+const ConfCtx = struct { gpa: std.mem.Allocator, user: ?[]const u8 };
+
+/// What `config.load` does with the texts (no file reading): a fresh Config,
+/// the built-in config, then the user's on top.
+fn runConfig(c: *ConfCtx) !void {
+    var cfg: config.Config = .{ .arena = .init(c.gpa) };
+    defer cfg.deinit();
+    const a = cfg.arena.allocator();
+    var binds: std.ArrayList(config.Bind) = .empty;
+    try config.parse(a, config.builtin_text, &cfg, &binds, "<built-in>");
+    if (c.user) |text| try config.parse(a, text, &cfg, &binds, "<bench>");
+    // A renamed option would make the case measure less than it says.
+    if (cfg.parse_warnings != 0) return error.BenchConfigHasWarnings;
+    std.mem.doNotOptimizeAway(&cfg);
+}
+
+/// A user config of the usual size: options, monitor and pointer rules, binds.
+const bench_user_config =
+    \\terminal = "foot"
+    \\launcher = "fuzzel"
+    \\workspace_count = 6
+    \\outer_gap = 12
+    \\inner_gap = 8
+    \\border_width = 3
+    \\animations = true
+    \\focus_new_windows = true
+    \\dock_edge = "right"
+    \\font_menu = "Sans 10"
+    \\font_menu_title = "Sans Bold 10"
+    \\blank_after = 600
+    \\monitor("eDP-1", { scale = 1.5 })
+    \\monitor("DP-*", { primary = true })
+    \\pointer("*", { natural_scroll = true, tap_to_click = true })
+    \\for i = 1, 6 do
+    \\  bind("Super+" .. i, "workspace " .. i)
+    \\  bind("Super+Shift+" .. i, "move_to_workspace " .. i)
+    \\end
+    \\bind("Super+Ctrl+l", "blank_screen")
+    \\bind("Super+Print", "spawn grim")
+;
+
+// ---- hotplug -----------------------------------------------------------------
+
+/// A sink that does nothing: what the compositor would do with the passes'
+/// requests is not measured here.
+const NoSink = struct {
+    var unused: u8 = 0;
+    fn configure(_: *anyopaque, _: *types.Window, _: manage.Configure) void {}
+    fn place(_: *anyopaque, _: *types.Window, _: manage.Placement) void {}
+    fn focus(_: *anyopaque, _: ?*types.Window) void {}
+    fn release(_: *anyopaque, _: *types.Window) void {}
+    fn quit(_: *anyopaque) void {}
+    fn warp(_: *anyopaque, _: i32, _: i32) void {}
+    fn sink() manage.Sink {
+        return .{ .ctx = &unused, .vtable = &.{
+            .configure = configure,
+            .place = place,
+            .focus = focus,
+            .release = release,
+            .quit = quit,
+            .warp = warp,
+        } };
+    }
+};
+
+/// Four outputs and `n` windows spread over them, run through `manage.run`.
+const Hot = struct {
+    wm: types.WindowManager,
+    outs: [4]*types.Output = undefined,
+    n: usize,
+    now: u64 = 10_000,
+
+    fn init(gpa: std.mem.Allocator, io: std.Io, n: usize) !*Hot {
+        const h = try gpa.create(Hot);
+        h.* = .{
+            .wm = .{
+                .gpa = gpa,
+                .io = io, // the monitor settle times itself
+                .cfg = .{ .arena = .init(gpa) },
+                .obj = @ptrCast(&dummy_byte),
+                .outputs = undefined,
+                .windows = undefined,
+                .dock_windows = undefined,
+                .seats = undefined,
+            },
+            .n = n,
+        };
+        h.wm.outputs.init();
+        h.wm.windows.init();
+        h.wm.dock_windows.init();
+        h.wm.seats.init();
+        h.wm.cfg.workspace_count = 4;
+        for (0..4) |i| try h.plug(i);
+        _ = try manage.createSeat(&h.wm, @ptrCast(&dummy_byte));
+        h.pass(500); // the outputs settle
+        for (0..n) |i| {
+            h.wm.active_output = h.outs[i % 4];
+            _ = try manage.createWindow(&h.wm, @ptrCast(&dummy_byte), @ptrCast(&dummy_byte));
+            h.pass(16);
+        }
+        var guard: usize = 0;
+        while (h.wm.anim_active and guard < 1000) : (guard += 1) h.pass(16);
+        return h;
+    }
+
+    fn deinit(h: *Hot) void {
+        const gpa = h.wm.gpa;
+        manage.shutdown(&h.wm, NoSink.sink());
+        h.wm.cfg.deinit();
+        gpa.destroy(h);
+    }
+
+    fn pass(h: *Hot, dt_ms: u64) void {
+        h.now += dt_ms;
+        manage.run(&h.wm, NoSink.sink(), h.now);
+    }
+
+    fn plug(h: *Hot, i: usize) !void {
+        const out = try manage.createOutput(&h.wm, @ptrCast(&dummy_byte), h.now);
+        manage.setOutputRect(&h.wm, out, .{ .x = @intCast(i * 1920), .y = 0, .w = 1920, .h = 1080 }, h.now);
+        // A real monitor always says who it is: that is what brings its
+        // windows back when it returns (`Info.key`).
+        var name: [8]u8 = undefined;
+        const text = std.fmt.bufPrint(&name, "DP-{d}", .{i + 1}) catch unreachable;
+        manage.setOutputInfo(&h.wm, out, text, "Acme", "M1", null, 1, h.now);
+        h.outs[i] = out;
+    }
+
+    fn unplug(h: *Hot, i: usize) void {
+        manage.removeOutput(&h.wm, h.outs[i], h.now);
+    }
+
+    /// How many windows sit on output `i`.
+    fn onOutput(h: *Hot, i: usize) usize {
+        var n: usize = 0;
+        var it = h.wm.windows.first();
+        while (it) |w| : (it = types.nextWindow(w, &h.wm)) {
+            if (w.workspace) |ws| {
+                if (ws.output == h.outs[i]) n += 1;
+            }
+        }
+        return n;
+    }
+
+    /// Every window is on an output and in the model's lists.
+    fn sane(h: *Hot) bool {
+        var n: usize = 0;
+        var it = h.wm.windows.first();
+        while (it) |w| : (it = types.nextWindow(w, &h.wm)) {
+            if (w.workspace == null) return false;
+            n += 1;
+        }
+        return n == h.n;
+    }
+};
+
+/// Output 3 goes and comes back, with the quiet time of the monitor settle
+/// after each: the pass that moves its windows to the others, then the pass
+/// that gives them back.
+fn runUnplugReplug(h: *Hot) !void {
+    h.unplug(3);
+    h.pass(500);
+    try h.plug(3);
+    h.pass(500);
+}
+
+/// The same five times in under a second: the changes keep coming faster than
+/// the settle time, so the rules only run once, at the end.
+fn runFlapping(h: *Hot) !void {
+    for (0..5) |_| {
+        h.unplug(3);
+        h.pass(50);
+        try h.plug(3);
+        h.pass(50);
+    }
+    h.pass(500);
+}
+
+// ---- text ----------------------------------------------------------------------
+
+/// Five faces of about the same size (the config has five in use; the big
+/// ones of the Dock logo and number would make drawing itself dearer and hide
+/// what the cases are for: whether the face is looked up or parsed again).
+const faces = [_][:0]const u8{ "Sans Bold 9", "Sans 9", "Sans 8", "Sans Bold 10", "Sans 10" };
+
+const DrawCtx = struct {
+    cv: gfx.Canvas,
+    bytes: []u8,
+    n_faces: usize,
+    round: usize = 0,
+};
+
+/// Sixteen strings, the faces in turn.
+fn runDraw(c: *DrawCtx) !void {
+    for (0..16) |i| {
+        const f = faces[(c.round + i) % c.n_faces];
+        c.cv.drawText("Terminal", 4, 4 + @as(i32, @intCast(i % 4)) * 14, f, gfx.Color.rgb(0x202020));
+    }
+    c.round +%= 1;
+}
+
+const MeasureCtx = struct { fresh: bool, i: u32 = 0 };
+
+/// Sixteen measurements; `fresh` makes every string a new one, so none is in the table.
+fn runMeasure(c: *MeasureCtx) !void {
+    var buf: [32:0]u8 = undefined;
+    for (0..16) |_| {
+        const text: [:0]const u8 = if (c.fresh) blk: {
+            c.i +%= 1;
+            break :blk std.fmt.bufPrintZ(&buf, "Window {d}", .{c.i}) catch unreachable;
+        } else "Window 1";
+        std.mem.doNotOptimizeAway(gfx.measureText(text, faces[1]).w);
+    }
+}
+
+const TraceCtx = struct { i: u32 = 0 };
+
+fn runTrace(c: *TraceCtx) !void {
+    c.i +%= 1;
+    trace.record(.info, .window, "window {d} mapped on output {s} at {d},{d}", .{ c.i, "DP-1", 120, 80 });
+}
+
 const MoveCtx = struct { m: *Model, to: u32 };
 
 fn runMove(c: *MoveCtx) !void {
@@ -502,6 +770,12 @@ fn runCases(io: std.Io, gpa: std.mem.Allocator, o: Opts) !void {
             var ac = try animSetup(m, false);
             try measure(io, o, "animation: all windows at rest", n, cheap, budget(n, 60, 40), &ac, runVisual);
         }
+        {
+            const m = try Model.init(mgpa, 4, n);
+            defer m.deinit();
+            var ac = try animSetupSpread(m, true);
+            try measure(io, o, "animation 4 outputs: moving", n, cheap, budget(n, 200, 80), &ac, runVisual);
+        }
         // The same windows over four outputs: what a manage pass lays out on
         // a multi-monitor desk (the work per window is the same, the number of
         // strips and the cache behaviour are not).
@@ -563,6 +837,67 @@ fn runCases(io: std.Io, gpa: std.mem.Allocator, o: Opts) !void {
         defer m.deinit();
         var oc = OutCtx{ .m = m };
         try measure(io, o, "outputs: order+primary", monitors.max_monitors, short, 400, &oc, runOutputs);
+    }
+    // Hotplug: a monitor unplugged and plugged in again, through the manage pass.
+    for ([_]usize{ 50, 200 }) |n| {
+        const h = try Hot.init(mgpa, io, n);
+        defer h.deinit();
+        // The cases must do what they say: the windows of output 3 leave
+        // with it and come back with the next one.
+        const home = h.onOutput(3);
+        if (home == 0) return error.HotplugNothingOnTheOutput;
+        h.unplug(3);
+        h.pass(500);
+        if (!h.sane()) return error.HotplugLostAWindow;
+        try h.plug(3);
+        h.pass(500);
+        if (h.onOutput(3) != home) return error.HotplugWindowsDidNotReturn;
+        try measure(io, o, "hotplug: unplug + replug", n, 200, 20_000, h, runUnplugReplug);
+        if (!h.sane()) return error.HotplugLostAWindow;
+        try measure(io, o, "hotplug: 5 flaps in 1 s", n, 100, 40_000, h, runFlapping);
+        if (!h.sane()) return error.HotplugLostAWindow;
+    }
+    // Text: what drawing and measuring a string costs (16 per call).
+    {
+        const w = 160;
+        const h = 64;
+        const bytes = try mgpa.alloc(u8, w * h * 4);
+        defer mgpa.free(bytes);
+        @memset(bytes, 0);
+        var cv = try gfx.Canvas.initForData(bytes.ptr, w, h, w * 4);
+        defer cv.deinit();
+        var d3: DrawCtx = .{ .cv = cv, .bytes = bytes, .n_faces = 3 };
+        try measure(io, o, "text: draw x16, 3 faces", 16, short, 2_000, &d3, runDraw);
+        var d5: DrawCtx = .{ .cv = cv, .bytes = bytes, .n_faces = 5 };
+        try measure(io, o, "text: draw x16, 5 faces", 16, short, 2_000, &d5, runDraw);
+        var known: MeasureCtx = .{ .fresh = false };
+        try measure(io, o, "text: measure x16, known", 16, short, 100, &known, runMeasure);
+        var new: MeasureCtx = .{ .fresh = true };
+        try measure(io, o, "text: measure x16, new", 16, short, 5_000, &new, runMeasure);
+    }
+    // Config: the Lua part of startup and of a reload.
+    {
+        const reps = if (o.quick) @as(usize, 20) else 200;
+        var builtin_only: ConfCtx = .{ .gpa = mgpa, .user = null };
+        try measure(io, o, "config: built-in", 1, reps, 20_000, &builtin_only, runConfig);
+        var with_user: ConfCtx = .{ .gpa = mgpa, .user = bench_user_config };
+        try measure(io, o, "config: built-in + user file", 1, reps, 30_000, &with_user, runConfig);
+    }
+    // Logging: the cost of a log call before anything is printed (16 calls).
+    {
+        var dropped: LogCtx = .{ .filter = try log.parse("info"), .level = .debug, .scope = "window" };
+        try measure(io, o, "log: debug dropped, x16", 16, short, 50, &dropped, runLogFilter);
+        // 16 rules, the scope matches none: the whole list is compared.
+        var lookup: LogCtx = .{
+            .filter = try log.parse("warn,a=debug,b=debug,c=debug,d=debug,e=debug,f=debug,g=debug,h=debug,i=debug,j=debug,k=debug,l=debug,m=debug,n=debug,o=debug,p=debug"),
+            .level = .info,
+            .scope = "window",
+        };
+        try measure(io, o, "log: scope lookup 16 rules, x16", 16, short, 100, &lookup, runLogFilter);
+        trace.clear();
+        defer trace.clear();
+        var tc: TraceCtx = .{};
+        try measure(io, o, "log: flight recorder info", 1, short, 50, &tc, runTrace);
     }
     {
         var mc: MonCtx = .{ .infos = undefined, .rules = undefined, .profiles = undefined };
@@ -739,11 +1074,11 @@ fn printTable(w: *std.Io.Writer, rows: []const Row, o: Opts) !void {
         return;
     }
     try printMeta(w, o);
-    try w.print("{s:<28} {s:>5} {s:>7} {s:>8} {s:>9} {s:>9} {s:>9} {s:>10} {s:>7} {s:>7} {s:>9}\n", .{ "case", "n", "samples", "mean", "p50", "p95", "p99", "max", "spread%", "allocs", "bytes" });
+    try w.print("{s:<32} {s:>5} {s:>7} {s:>8} {s:>9} {s:>9} {s:>9} {s:>10} {s:>7} {s:>7} {s:>9}\n", .{ "case", "n", "samples", "mean", "p50", "p95", "p99", "max", "spread%", "allocs", "bytes" });
     var any_bound = false;
     var any_outlier = false;
     for (rows) |r| {
-        try w.print("{s:<28} {d:>5} {d:>7} ", .{ r.name, r.n, r.samples.len });
+        try w.print("{s:<32} {d:>5} {d:>7} ", .{ r.name, r.n, r.samples.len });
         try cell(w, 8, us(r.mean_ns));
         try w.writeAll(" ");
         try cell(w, 9, usOpt(pctReliable(r.samples, 50)));

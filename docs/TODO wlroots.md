@@ -50,8 +50,13 @@ Still open: running it on real monitors. (The layer-shell XML is vendored in `pr
       `zwlr_layer_*` types, so the XML is required only to name them. If the binding generated those itself (or took the
       scanner from the same place), the application would need no protocol list at all. Worth an upstream issue or patch,
       and it would also drop the long `scanner.generate(...)` block in `build.zig`.
-- [ ] Check which of the `scanner.generate` lines are still used by code (`wp_color_manager_v1`, `zwp_tablet_manager_v2`,
-      `wp_single_pixel_buffer_manager_v1`, ...) and remove the rest: every line is generated code to compile and a
-      protocol version to keep in step.
+- [x] Check which of the `scanner.generate` lines are still used by code and remove the rest. Checked against the
+      sources of zig-wlroots 0.20.1: removed `wp_viewporter`, `wp_single_pixel_buffer_manager_v1`,
+      `zxdg_output_manager_v1`, `zwp_primary_selection_device_manager_v1` and `zwlr_virtual_pointer_manager_v1` (and
+      their `addSystemProtocol`/`addCustomProtocol` lines): neither our code nor the bindings we use name their Zig
+      types, wlroots serves them in C. Kept: `zwp_tablet_manager_v2` (the cursor-shape event names
+      `wlr.TabletV2TabletTool`) and `wp_color_manager_v1` (`wlr.Scene.color_manager`, `wlr.Renderer`).
+      `protocol/wlr-virtual-pointer-unstable-v1.xml` stays for the C RDP helper. Not built here (no wlroots 0.20 at
+      hand): if a build misses one of them, put its line back.
 - [ ] Not recommended: dropping the scanner and importing the wlroots C headers directly (translate-c). It removes the
       generated layer but replaces it with C types and manual wrappers everywhere.

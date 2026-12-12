@@ -783,6 +783,16 @@ pub fn liveOutput(o: *const Output) bool {
     return !o.removed and !o.disabled and !o.mirror and o.ready();
 }
 
+/// The live output whose rectangle holds the point (layout coordinates).
+/// Null in a gap between outputs or outside all of them.
+pub fn outputAt(wm: *WindowManager, x: i32, y: i32) ?*Output {
+    var it = wm.outputs.first();
+    while (it) |o| : (it = nextOutput(o, wm)) {
+        if (liveOutput(o) and o.rect.contains(x, y)) return o;
+    }
+    return null;
+}
+
 /// The output the user is working on: `wm.active_output` while it exists,
 /// else the focused window's output, else the primary one. Everything
 /// that says "the current output" (actions, where new windows open) asks

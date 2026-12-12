@@ -165,13 +165,26 @@ fn detach(wm: *WindowManager, seat: *Seat, w: *Window) bool {
 /// `tiled_drag = "reorder"`: a tiled window follows the pointer through the
 /// strip. After `drag_threshold` pixels (a plain click with the mouse
 /// modifier changes nothing) it is put where the pointer is, every pass, so
-/// the strip makes room while you drag.
+/// the strip makes room while you drag. Over another output it moves to the
+/// workspace shown there.
 fn reorder(wm: *WindowManager, seat: *Seat, w: *Window) void {
     if (!seat.op_detached) {
         if (@abs(seat.op_dx) + @abs(seat.op_dy) < wm.cfg.drag_threshold) return;
         seat.op_detached = true;
     }
     const ws = w.workspace orelse return;
+    if (types.outputAt(wm, seat.pointer_x, seat.pointer_y)) |out| {
+        if (out != ws.output) {
+            // Only the output changes in this pass. Where in the new strip it
+            // goes is decided in the next one: until the layout has run, the
+            // window's geometry is the old output's, and dropTarget reads it.
+            workspace.moveToWorkspace(wm, w, out.ws()) catch return;
+            workspace.activate(w);
+            wm.active_output = out;
+            wm.follow_request = true;
+            return;
+        }
+    }
     const drop = workspace.dropTarget(&ws.strip, w, seat.pointer_x, seat.pointer_y);
     if (workspace.dropWindow(wm, w, drop)) wm.follow_request = true;
 }

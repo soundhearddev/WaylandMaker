@@ -506,7 +506,11 @@ pub const Server = struct {
     /// Monitor changes wait for a quiet time before the rules apply: sleep
     /// until then, and nothing at all when no change is pending.
     fn armSettleTimer(server: *Server) void {
-        const ms = model.outputs.settleWaitMs(server.wm, server.nowMs()) orelse return;
+        const ms = model.outputs.settleWaitMs(server.wm, server.nowMs()) orelse {
+            // Nothing pending (any more): an armed timer would wake the loop for nothing.
+            if (server.settle_timer) |t| t.timerUpdate(0) catch {};
+            return;
+        };
         const timer = server.settle_timer orelse blk: {
             const t = server.loop.addTimer(*Server, onSettleTimer, server) catch {
                 log.err("out of memory: cannot arm the monitor timer", .{});
@@ -522,7 +526,10 @@ pub const Server = struct {
     /// A DockApp that has not drawn at its tile size yet is invisible for a
     /// short time at most: a pass must run when that time is up.
     fn armDockHoldTimer(server: *Server) void {
-        const ms = dockhost.holdWaitMs(server.wm, server.nowMs()) orelse return;
+        const ms = dockhost.holdWaitMs(server.wm, server.nowMs()) orelse {
+            if (server.dock_hold_timer) |t| t.timerUpdate(0) catch {};
+            return;
+        };
         const timer = server.dock_hold_timer orelse blk: {
             const t = server.loop.addTimer(*Server, onDockHoldTimer, server) catch {
                 log.err("out of memory: cannot arm the DockApp timer", .{});

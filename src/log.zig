@@ -46,6 +46,13 @@ pub const Filter = struct {
     default: Level = .info,
     n: usize = 0,
     rules: [max_rules]Rule = undefined,
+    /// The most verbose level of `default` and every rule. A message above it
+    /// is dropped by one compare, without looking up its scope (the common
+    /// case: `debug` messages with the default filter `info`).
+    max: Level = .info,
+    /// The quietest level of `default` and every rule. A message at or below
+    /// it passes in every scope.
+    min: Level = .info,
 
     /// The level that applies to `scope` (the last rule for it wins).
     pub fn levelFor(f: *const Filter, scope: []const u8) Level {
@@ -58,7 +65,20 @@ pub const Filter = struct {
     }
 
     pub fn allows(f: *const Filter, level: std.log.Level, scope: []const u8) bool {
-        return rank(level) <= @intFromEnum(f.levelFor(scope));
+        const r = rank(level);
+        if (r > @intFromEnum(f.max)) return false;
+        // No rule is quieter than the default: nothing to look up.
+        if (r <= @intFromEnum(f.min)) return true;
+        return r <= @intFromEnum(f.levelFor(scope));
+    }
+
+    fn finish(f: *Filter) void {
+        f.max = f.default;
+        f.min = f.default;
+        for (f.rules[0..f.n]) |r| {
+            if (@intFromEnum(r.level) > @intFromEnum(f.max)) f.max = r.level;
+            if (@intFromEnum(r.level) < @intFromEnum(f.min)) f.min = r.level;
+        }
     }
 };
 
@@ -101,6 +121,7 @@ pub fn parse(spec: []const u8) ParseError!Filter {
             f.default = parseLevel(tok) orelse return error.BadLevel;
         }
     }
+    f.finish();
     return f;
 }
 
@@ -232,4 +253,23 @@ test "logFn: warnings and errors are counted even when the filter hides them" {
     logFn(.warn, .logtest, "a warning, hidden by the filter", .{});
     logFn(.err, .logtest, "an error, hidden by the filter", .{});
     try std.testing.expectEqual(before + 2, problems);
+}
+
+test "allows: the fast paths agree with the rule lookup" {
+    const specs = [_][]const u8{ "", "debug", "off", "warn,window=debug", "info,anim=debug,ui=off", "err,seat=warn,seat=info", "debug,ui=off" };
+    const scopes = [_][]const u8{ "main", "window", "anim", "ui", "seat" };
+    const levels = [_]std.log.Level{ .err, .warn, .info, .debug };
+    for (specs) |spec| {
+        const f = try parse(spec);
+        for (scopes) |sc| for (levels) |lv| {
+            const slow = rank(lv) <= @intFromEnum(f.levelFor(sc));
+            try std.testing.expectEqual(slow, f.allows(lv, sc));
+        };
+    }
+    const q = try parse("warn,window=debug");
+    try std.testing.expectEqual(Level.debug, q.max);
+    try std.testing.expectEqual(Level.warn, q.min);
+    const d: Filter = .{};
+    try std.testing.expect(!d.allows(.debug, "window"));
+    try std.testing.expect(d.allows(.info, "window"));
 }

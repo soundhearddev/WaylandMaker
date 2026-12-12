@@ -631,7 +631,11 @@ pub const DockUi = struct {
         if (ui.server.wm.dock) |m| if (m.nextLaunchExpiry(now, dockhost.launch_timeout_ms)) |ms| {
             wait = if (wait) |w| @min(w, ms) else ms;
         };
-        const ms = wait orelse return;
+        const ms = wait orelse {
+            // No fold or launch mark is waiting any more: stop an armed timer.
+            if (ui.timer) |t| t.timerUpdate(0) catch {};
+            return;
+        };
         // A deadline already past counts as now (the difference wrapped).
         const delay: u32 = if (ms > 0x8000_0000) 1 else @max(ms, 1);
 

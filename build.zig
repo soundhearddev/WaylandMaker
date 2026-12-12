@@ -255,11 +255,7 @@ pub fn build(b: *std.Build) void {
     scanner.addSystemProtocol("staging/color-management/color-management-v1.xml");
     scanner.addSystemProtocol("staging/cursor-shape/cursor-shape-v1.xml");
     scanner.addSystemProtocol("unstable/xdg-decoration/xdg-decoration-unstable-v1.xml");
-    scanner.addSystemProtocol("unstable/primary-selection/primary-selection-unstable-v1.xml");
-    scanner.addSystemProtocol("unstable/xdg-output/xdg-output-unstable-v1.xml");
     scanner.addSystemProtocol("stable/linux-dmabuf/linux-dmabuf-v1.xml");
-    scanner.addSystemProtocol("stable/viewporter/viewporter.xml");
-    scanner.addSystemProtocol("staging/single-pixel-buffer/single-pixel-buffer-v1.xml");
     // protocols.zig: only the ones whose Zig types the zig-wlroots bindings
     // name (content type, xdg-foreign, ext-image-copy-capture). The others
     // (fractional scale, idle, activation, ...) are served by wlroots in C and
@@ -274,11 +270,21 @@ pub fn build(b: *std.Build) void {
     // daemons (waybar, fuzzel, wofi, tofi, swaybg, mako, ...) are layer-shell
     // clients. Vendored from wlr-protocols.
     scanner.addCustomProtocol(b.path("protocol/wlr-layer-shell-unstable-v1.xml"));
-    // Input of a remote session (RDP, rdp.zig): the zig-wlroots bindings of
-    // the virtual pointer and keyboard managers name these types.
-    scanner.addCustomProtocol(b.path("protocol/wlr-virtual-pointer-unstable-v1.xml"));
+    // Input of a remote session (RDP, rdp.zig): the zig-wlroots binding of
+    // the virtual keyboard manager names these types. (The virtual pointer
+    // binding names none, so its XML is only used by the C helper, see
+    // addRdpHelper.)
     scanner.addCustomProtocol(b.path("protocol/virtual-keyboard-unstable-v1.xml"));
 
+    // Only what code names: our own (wl.*) or the zig-wlroots bindings we
+    // use (checked against zig-wlroots 0.20.1). Protocols that wlroots serves
+    // in C and whose Zig types nobody names (viewporter, single-pixel-buffer,
+    // xdg-output, primary-selection, wlr-virtual-pointer) need no line here:
+    // `wlr.Viewporter.create(...)` and friends take only a `wl.Server`.
+    // Kept although our code does not name them: zwp_tablet_manager_v2
+    // (wlr.CursorShapeManagerV1's RequestSetShape event names
+    // wlr.TabletV2TabletTool) and wp_color_manager_v1 (wlr.Scene has a
+    // `?*wlr.ColorManagerV1` field, wlr.Renderer names its enums).
     scanner.generate("wl_compositor", 6);
     scanner.generate("wl_subcompositor", 1);
     scanner.generate("wl_shm", 1);
@@ -287,11 +293,7 @@ pub fn build(b: *std.Build) void {
     scanner.generate("wl_data_device_manager", 3);
     scanner.generate("xdg_wm_base", 6);
     scanner.generate("zxdg_decoration_manager_v1", 1);
-    scanner.generate("zwp_primary_selection_device_manager_v1", 1);
-    scanner.generate("zxdg_output_manager_v1", 3);
     scanner.generate("zwp_linux_dmabuf_v1", 4);
-    scanner.generate("wp_viewporter", 1);
-    scanner.generate("wp_single_pixel_buffer_manager_v1", 1);
     scanner.generate("zwlr_layer_shell_v1", 4);
     scanner.generate("zwp_tablet_manager_v2", 1);
     scanner.generate("wp_content_type_manager_v1", 1);
@@ -300,7 +302,6 @@ pub fn build(b: *std.Build) void {
     scanner.generate("ext_image_copy_capture_manager_v1", 1);
     scanner.generate("zwp_pointer_constraints_v1", 1);
     scanner.generate("ext_session_lock_manager_v1", 1);
-    scanner.generate("zwlr_virtual_pointer_manager_v1", 2);
     scanner.generate("zwp_virtual_keyboard_manager_v1", 1);
 
     scanner.generate(

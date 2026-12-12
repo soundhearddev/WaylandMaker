@@ -1537,6 +1537,56 @@ test "a column that makes room travels there frame by frame, then everything is 
     try testing.expectEqual(a.target.x, f.rec.lastPlace(a).?.rect.x);
 }
 
+fn configureCount(r: *const Rec) usize {
+    var n: usize = 0;
+    for (r.events.items) |e| switch (e) {
+        .configure => n += 1,
+        else => {},
+    };
+    return n;
+}
+
+test "an animation moves windows on screen but sends no request to a client whose size is unchanged" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    const a = try f.open("a");
+    f.pass();
+    const b = try f.open("b");
+    f.pass();
+    const c = try f.open("c");
+    f.pass();
+    var guard: usize = 0;
+    while (f.wm.anim_active and guard < 200) : (guard += 1) f.pass();
+    try testing.expect(!f.wm.anim_active);
+
+    // Focus goes back two columns: the strip scrolls, every window moves.
+    const before = configureCount(&f.rec);
+    const x_before = f.rec.lastPlace(c).?.rect.x;
+    f.press(.focus_left);
+    f.pass();
+    f.press(.focus_left);
+    var frames: usize = 0;
+    var moved = false;
+    while (frames < 200) : (frames += 1) {
+        f.pass();
+        if (f.rec.lastPlace(c).?.rect.x != x_before) moved = true;
+        if (!f.wm.anim_active) break;
+    }
+    try testing.expect(frames < 200);
+    try testing.expect(moved); // it did travel on screen ...
+    try testing.expect(f.rec.lastPlace(a).?.rect.x != f.rec.lastPlace(c).?.rect.x);
+    // ... and no window was asked to change its size, tiled state or the like.
+    try testing.expectEqual(before, configureCount(&f.rec));
+
+    // At rest nothing more is sent, and nothing asks for another frame.
+    for (0..3) |_| f.pass();
+    try testing.expectEqual(before, configureCount(&f.rec));
+    try testing.expect(!f.wm.anim_active);
+    _ = b;
+}
+
 test "dragging a tiled window past the threshold floats it; the button ends it" {
     var f: Fixture = undefined;
     try f.init();

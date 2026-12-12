@@ -11,8 +11,9 @@
       no keyboard for the menu.
 - [x] **Drag-reordering of columns.** `tiled_drag = "reorder"` (default `"float"`, the old behaviour): dragging a tiled window with
       `mouse_mod`+left button moves it between columns or into a column, live (`workspace.dropTarget`, `dropWindow`;
-      model tests only, not run with a real pointer). Still open: dropping onto another workspace or output, and a
-      marker that shows where it will land.
+      model tests only, not run with a real pointer). Over another output the window moves to the workspace shown
+      there and is placed in that strip on the next pass (`types.outputAt`, `pointer_op.reorder`; model tested).
+      Still open: dropping onto another workspace of the same output, and a marker that shows where it will land.
 - [ ] **Save session** (`SAVE_SESSION`: windows, workspaces, columns). Only worthwhile if programs can be
       recognised and started again, which needs an `app_id` to start-command mapping first. The Dock
       entries already have the pieces for that.
@@ -33,28 +34,73 @@
 
 - [ ] Measure Manage + Render p50/p99 with real clients, at 1, 10, and 50 windows, with and without animations. Current benchmarks only cover model-level performance in Debug builds.
 - [ ] Add per-window probes for `applyManage` / `applyRender` and probes for `Ui.sync`, so 8 ms warnings can be traced to their source.
-- [ ] Benchmark all configurations in `ReleaseFast` and `ReleaseSafe`. Debug timings are not representative of real-world frame performance.
-- [ ] Make `Ui.sync` redraw only changed content. Check whether the menu, dock, and clip are redrawn on every manage sequence, even when nothing changes. If so, add per-panel dirty flags and row-/tile-level damage tracking instead of full redraws.
-- [ ] Optimize the animation path so only changed windows receive requests. While `anim_active` is set, a frame runs every 16 ms, but stationary windows must not receive `set_position` or `propose_dimensions` requests. Check whether the 16 ms timer drifts relative to the actual refresh rate.
-- [ ] Reduce idle costs to zero. When nothing is happening, `poll` should sleep without a timeout. Count wakeups per second with `strace -c` or `perf`. Autocollapse, monitor-settle, and animation timers must stop when no longer needed.
+- [x] Benchmark all configurations in `ReleaseFast` and `ReleaseSafe`. Debug timings are not representative of real-world frame performance.
+      Both modes run the whole model benchmark (`zig build bench -Doptimize=ReleaseSafe|ReleaseFast`); the comparison
+      is under "Compare build configurations".
+- [x] Make `Ui.sync` redraw only changed content. Checked all three: nothing is redrawn on a pass that changes nothing.
+      Dock and Clip cache the drawn tile per look (`Scene.bufferFor`; an unchanged tile only gets position and size);
+      the menu has a `dirty` flag per level (`MenuUi.sync` draws only dirty or newly shown ones, `Menu.clean` resets
+      them); the miniaturize outline remembers the frame it shows (`MiniUi.shown`) and draws only a new one.
+- [x] Optimize the animation path so only changed windows receive requests. Already the case: `applyManage` sends a size
+      only when it changed (`sent_w`/`sent_h`), `View.place` skips what is unchanged (`view.last`), and there is no
+      16 ms timer to drift: an animation is paced by the monitor (one pass per displayed frame, `Monitor.onFrame`) and
+      costs nothing when it ends. A test in `manage.zig` now pins it: a camera move sends no configure at all.
+- [ ] Reduce idle costs to zero. When nothing is happening, `poll` should sleep without a timeout. Count wakeups per second with `strace -c` or `perf`.
+      *Done: the monitor-settle, DockApp-hold and Dock timers are now switched off when nothing is pending any more
+      (before, an armed one still fired once for nothing); animations need no timer (see above); key repeat and the
+      blank timer run only while needed.* Still open: the `strace -c` count in a real session.
 - [ ] Eliminate file I/O from the Manage/Render paths. Dock icons are now loaded at most 3 per pass (`dock_scene.zig`, `icons_per_pass`): the other tiles show without a picture for a few turns of the loop and get it in the next passes, so a Dock with many apps no longer holds the first pass; the first load of each icon still reads files inside a pass. Still open: SVG loading, `WMState` writes, the menu. Icon searches (themes and `.desktop` files), SVG loading, and `WMState` writes must never block a sequence. Cache results or defer work until outside the frame path.
-- [ ] Investigate benchmark outliers. In the checked-in benchmark, `layout columns` with 100 windows reaches 2721 µs maximum against a 20 µs average, while `layout stacks of 4` reaches 360 µs against an 8 µs average. Allocator overhead or page faults may be responsible, but this needs verification.
+- [x] Investigate benchmark outliers. The 2721 µs / 360 µs maxima came from the first, cold calls: since `measure` runs
+      untimed warm-up calls first they are gone (checked-in log: `layout columns` 100 windows max 3.1 µs, p99 1.8 µs;
+      a ReleaseFast run in a container: max 9 µs). Not the allocator: the `allocs` column shows 0 allocations for every
+      layout, animation and invariants case. What is left is a single `!` maximum now and then (scheduler, page fault),
+      which the table already marks.
 - [ ] Run long-duration memory soak tests. Open and close windows, connect and disconnect monitors, and reload with `SIGHUP` for several hours while monitoring RSS. Check for leaks with Valgrind or the debug allocator.
 
-- [ ] Count allocations in hot paths. Add an allocation counter to the benchmark and move Manage, Layout, and Render allocations to arenas or fixed-size buffers where appropriate.
-- [ ] Cache Cairo/Pango resources. Reuse text measurements, layouts, and font maps instead of rebuilding them on every draw. Rebuild menu rows only when their contents change.
-- [ ] Measure logging overhead. Ensure filtered log messages are never formatted in the first place. Measure the flight recorder and `info` logging separately in hot paths.
-- [ ] Benchmark multiple monitors: test 3–4 outputs with animations and rapid hotplug sequences, including repeated connect/disconnect cycles within a second.
+- [ ] Count allocations in hot paths. *Done: the benchmark counts them (`allocs`, `bytes` per call, `Counting` in
+      `bench.zig`): layout, animation, invariants and log allocate nothing; placing and moving allocate one column
+      (64 bytes) per window.* Still open: Manage and Render (not in the model benchmark), and whether the column
+      allocations should come from a pool.
+- [x] Cache Cairo/Pango resources. Reuse text measurements, layouts, and font maps instead of rebuilding them on every draw. Rebuild menu rows only when their contents change.
+      Already cached: parsed font descriptions, one layout for drawing and one for measuring (`wm_text.c`), measured
+      sizes in a hash table (`gfx.measureText`), menu levels only when dirty (see `Ui.sync`). One flaw found by the new
+      bench cases `text: ...`: the font cache had 4 slots but the config uses five faces, and with first-in-first-out
+      replacement five faces in turn never hit, so every string parsed its description again (+8 %: 111 vs. 103 µs
+      per 16 strings). Now 8 slots. Numbers (ReleaseFast, container): drawing a short string ≈ 6.4 µs, measuring a
+      known one 20 ns, a new one ≈ 5.2 µs.
+- [x] Measure logging overhead. A filtered message is never formatted: `logFn` checks the filter before
+      `defaultLog`, and the flight recorder skips `debug` unless `WMAKER_TRACE=1`. A `debug` message that no rule
+      allows is now dropped by one compare (`Filter.max`), without the scope lookup; a level every scope allows passes
+      without it too (`Filter.min`). Bench cases `log: ...` (ReleaseFast, container): dropped `debug` < 1 ns, scope
+      lookup through 16 rules ≈ 10 ns, flight recorder formatting an `info` line ≈ 20 ns. Printing to stderr is the
+      terminal's or the journal's cost and is not timed.
+- [x] Benchmark multiple monitors: test 3–4 outputs with animations and rapid hotplug sequences, including repeated connect/disconnect cycles within a second.
+      Bench cases `hotplug: unplug + replug` and `hotplug: 5 flaps in 1 s` (four outputs, animations on, through the
+      real `manage.run`; the bench checks that the windows of the output leave and come back). ReleaseFast, container,
+      50 / 200 windows: 12 / 36 µs per unplug + replug (both passes), 32 / 134 µs for five flaps in under a second,
+      about two allocations per moved window. Together with `layout 4 outputs` and `animation 4 outputs` the model
+      side is covered; the order of the wlroots events (above) is not.
 - [ ] Stress-test many clients. Open and close 100–200 terminals simultaneously. Measure time to first frame, frame time, and `move all windows`. The Debug benchmark currently shows around 10 ms for the latter with 1000 windows.
 - [ ] Measure startup time until the WM is ready, including Lua configuration, icon directories, `WMState`, and autostart. Introduce lazy loading if necessary.
+      *Done: the Lua part, bench cases `config: built-in` (≈ 0.24 ms, ReleaseFast, container) and `config: built-in +
+      user file` (≈ 0.35 ms with ~40 options, rules and binds). Not worth lazy loading.* Still open: icon directories,
+      `WMState`, autostart, and the time to the first frame.
 - [ ] Measure input latency from key press to the committed frame. The path runs through the queue, `manageDirty`, and one pass.
 - [ ] Measure configuration reload latency from `SIGHUP` to completion using large configurations with many includes. Reloading must not block a frame.
-- [ ] Investigate `process.spawn` overhead with large address spaces. Consider `posix_spawn` or `vfork` if they offer lower fork costs.
+- [x] Investigate `process.spawn` overhead with large address spaces. `process.zig` already uses `posix_spawnp` (glibc
+      clones with `CLONE_VM`, no page tables are copied). Measured with a parent holding 0 / 512 / 2048 MB:
+      `posix_spawn` 0.68 / 0.65 / 0.64 ms, `fork`+`exec` 0.87 / 4.4 / 29 ms. Nothing to change.
 
-- [ ] Add benchmarks with animations and multiple outputs to `src/bench.zig`.
+- [x] Add benchmarks with animations and multiple outputs to `src/bench.zig` (`animation 4 outputs: moving`,
+      `layout 4 outputs, follow`, besides the one-output animation cases). Hotplug is a compositor event and stays
+      with the multi-monitor item above.
 - [ ] Run `bench -- --check` in CI against a stored baseline (CI runs the budgets; `--json` / `--baseline` exist, but a baseline from a hosted runner means little) to catch regressions. Current performance budgets are intentionally loose.
 - [ ] Document reference numbers for fixed, real hardware rather than a container.
 - [ ] Compare build configurations: `ReleaseSafe` vs. `ReleaseFast`, stripping, and LTO. If the performance difference is small, recommend `ReleaseSafe`.
+      *Done for Safe vs. Fast (the whole model benchmark, container, 67 cases): median p50 ratio Safe / Fast 1.05;
+      the worst cases ≈ 1.3 × (`place all windows`, 1000 windows: 15 µs vs. 20 µs; `config: built-in + user file`
+      0.35 ms vs. 0.44 ms), only `outputs: order+primary` more (0.28 µs vs. 1.0 µs). Recommendation: `ReleaseSafe`,
+      which is already the default.* Still open: stripping and LTO (binary size), and the same on real hardware.
 
 - [ ] **Try the session for real**: from GDM, SDDM, greetd and ly, and from a TTY. With and without
       systemd (`WMAKER_NO_SYSTEMD=1`), with elogind and seatd. Check that `graphical-session.target`
@@ -76,12 +122,16 @@
       protocols above exist
 - [ ] Tests of the example DockApps run only with `test-all`.
 
-- [ ] **Profile expensive operations.** Investigate outliers in `invariants`, `outputs: order+primary`, and `monitors: rules+profile` to distinguish measurement noise from actual bottlenecks.
+- [x] **Profile expensive operations.** Investigated outliers in `invariants`, `outputs: order+primary`, and
+      `monitors: rules+profile`. Noise, not bottlenecks: over six runs the `!` maxima moved between 7 and 14 different
+      cases per run, trivial ones included (`log: debug dropped`, 0.01 µs), and the p99 of the three stays within 2 to
+      3 × the p50. They allocate nothing and scale linearly: `invariants` ≈ 12.7 ns per window (1000 windows: 12.7 µs,
+      0.15 % of a 120 Hz frame), `outputs: order+primary` 0.29 µs for 16 outputs, `monitors: rules+profile` 2.4 µs for 8.
 - [ ] **Benchmark the real compositor.** Measure manage and render paths with real Wayland clients at 1, 10, 50, and 100 windows, including p50/p95/p99 and maximum latency.
 - [ ] **Measure end-to-end frame performance.** Track frame times and missed frame deadlines separately from internal model-operation timings.
 
-- [ ] **Remove `protocol/`**: fetch `wlr-protocols` as a pinned dependency instead of keeping a copy of its XML, and prune
-      the unused `scanner.generate` lines. Details: section 8 of [TODO wlroots.md](TODO%20wlroots.md).
+- [ ] **Remove `protocol/`**: fetch `wlr-protocols` as a pinned dependency instead of keeping a copy of its XML. Details:
+      section 8 of [TODO wlroots.md](TODO%20wlroots.md). *Done: the unused `scanner.generate` lines are pruned.*
 
 - [ ] Better live config reload: `environment` changes (including `XKB_DEFAULT_*`) need a new session.
       *Done: a reload re-creates the keymap when a `keyboard_*` option changed.*

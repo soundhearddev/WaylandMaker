@@ -1625,8 +1625,8 @@ test "the switches and fonts that were added later: parse, render, read back" {
     var s = Settings.init();
     try testing.expect(s.focus_new_windows and s.workspace_wrap and s.clip_scroll_workspaces and s.dock_save_state);
     try testing.expect(!s.dock_auto_raise and !s.dock_single_click and !s.clip_auto_collapse and !s.clip_auto_raise);
-    try testing.expectEqualStrings("Sans Bold 10", s.font_menu_title.get());
-    try testing.expectEqualStrings("Sans 10", s.font_menu.get());
+    try testing.expectEqualStrings("Sans Bold 9", s.font_menu_title.get()); // default_config.lua
+    try testing.expectEqualStrings("Sans 9", s.font_menu.get()); // default_config.lua
     try testing.expectEqualStrings("Sans 8", s.font_dock.get());
 
     const base = s;

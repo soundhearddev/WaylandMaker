@@ -1547,7 +1547,10 @@ pub const max_blank_after_s: u32 = 86_400;
 /// The timer delay for `blank_after` seconds, in ms: never 0 (that would
 /// disarm the timer) and never more than the limit (the event loop takes a C int).
 pub fn blankDelayMs(secs: u32) c_int {
-    return @intCast(@max(@min(secs, max_blank_after_s) * 1000, 1));
+    // `@min` with a comptime bound narrows its type (to u17 for a day), so
+    // `* 1000` must not run in that type: it overflowed from 132 s on.
+    const s: u32 = @min(secs, max_blank_after_s);
+    return @intCast(@max(@as(u64, s) * 1000, 1));
 }
 
 /// The values an integer option accepts. Pixel values are 0 ..`max_pixels`:
@@ -3518,7 +3521,10 @@ test "blank_after: an option up to a day, and its timer delay" {
     try parseText(arena.allocator(), &cfg, "blank_after = 300\n");
     try std.testing.expectEqual(@as(u32, 0), cfg.parse_warnings);
     try std.testing.expectEqual(@as(u32, 300), cfg.blank_after);
-    try parseText(arena.allocator(), &cfg, "blank_after = 86401\nblank_after = -1\n");
+    // Two runs: in one script the second assignment would replace the first
+    // (config.lua sets globals, read after the script ran), leaving one warning.
+    try parseText(arena.allocator(), &cfg, "blank_after = 86401\n");
+    try parseText(arena.allocator(), &cfg, "blank_after = -1\n");
     try std.testing.expectEqual(@as(u32, 2), cfg.parse_warnings);
     try std.testing.expectEqual(@as(u32, 300), cfg.blank_after);
 

@@ -15,6 +15,7 @@ const wayland = @import("wayland");
 const types = @import("types.zig");
 const monitors = @import("monitors.zig");
 const workspace = @import("workspace.zig");
+const pointer_op = @import("pointer_op.zig");
 const layout = @import("layout.zig");
 const config = @import("config.zig");
 const action_mod = @import("action.zig");
@@ -1409,6 +1410,68 @@ pub fn destroySecondOutput(out: *Output) void {
     }
     types.unlink(&out.link);
     a.destroy(out);
+}
+
+test "outputAt: the output under a point, none in a gap or off every output" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const second = try addSecondOutput(f);
+    defer destroySecondOutput(second);
+    try std.testing.expect(types.outputAt(&f.wm, 10, 10) == f.out);
+    try std.testing.expect(types.outputAt(&f.wm, 1919, 1079) == f.out);
+    try std.testing.expect(types.outputAt(&f.wm, 1920, 0) == second);
+    try std.testing.expect(types.outputAt(&f.wm, 2500, 1050) == null); // below the shorter one
+    try std.testing.expect(types.outputAt(&f.wm, -1, 10) == null);
+    second.disabled = true;
+    try std.testing.expect(types.outputAt(&f.wm, 2000, 10) == null);
+    second.disabled = false;
+}
+
+test "dragging a tiled window (reorder) onto another output moves it there, then places it in that strip" {
+    const f = try Fixture.init();
+    defer f.deinit();
+    const second = try addSecondOutput(f);
+    defer destroySecondOutput(second);
+    f.wm.cfg.tiled_drag = .reorder;
+
+    const a = try f.newWindow();
+    const b = try f.newWindow();
+    const c = try f.newWindow();
+    try workspace.placeTiled(&f.wm, f.cur(), a);
+    try workspace.placeTiled(&f.wm, f.cur(), b);
+    try workspace.placeTiled(&f.wm, second.ws(), c);
+    layout.compute(f.cur(), &f.wm.cfg, false);
+    layout.compute(second.ws(), &f.wm.cfg, false);
+
+    const seat = try testSeatFor(f);
+    defer dropSeat(seat);
+    seat.pointer_x = 100;
+    seat.pointer_y = 100;
+    try std.testing.expect(pointer_op.begin(&f.wm, seat, .move, a));
+    seat.op_state = .running;
+    pointer_op.setDelta(seat, 2000, 0);
+
+    // First pass over the second output: A changes output, nothing else.
+    seat.pointer_x = second.rect.x + 5;
+    seat.pointer_y = 300;
+    pointer_op.apply(&f.wm);
+    try check(f);
+    try std.testing.expect(a.workspace.? == second.ws());
+    try std.testing.expect(f.wm.active_output.? == second);
+    try std.testing.expectEqual(@as(usize, 1), f.cur().strip.columnCount()); // B is left alone
+    try std.testing.expectEqual(@as(usize, 2), second.ws().strip.columnCount());
+
+    // Next pass, laid out on the new output: the left edge of C puts A first.
+    layout.compute(second.ws(), &f.wm.cfg, false);
+    seat.pointer_x = c.target.x + 2;
+    pointer_op.apply(&f.wm);
+    try check(f);
+    try std.testing.expect(second.ws().strip.columns.first().?.windows.first().? == a);
+
+    // Over a gap between outputs, or nowhere: it stays where it is.
+    seat.pointer_x = -500;
+    pointer_op.apply(&f.wm);
+    try std.testing.expect(a.workspace.? == second.ws());
 }
 
 test "cycleOutput wraps around and skips outputs that are gone" {

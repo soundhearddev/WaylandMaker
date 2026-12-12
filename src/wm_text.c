@@ -8,7 +8,11 @@
  * measuring) a cairo surface. All of it is kept and reused. The program is
  * single-threaded. */
 
-#define FONT_SLOTS 4
+/* The config names up to five faces in use at once (menu title, menu, Dock
+ * label, logo, number), and a theme or a DockApp may add more. With fewer
+ * slots than faces in turn, the first-in-first-out replacement below misses
+ * every time and parses the description again for each string. */
+#define FONT_SLOTS 8
 
 static struct {
     char *name;
