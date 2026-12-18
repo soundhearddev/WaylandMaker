@@ -17,4 +17,9 @@ struct wlr_buffer;
 /// goes away when the scene lets go. NULL if out of memory.
 struct wlr_buffer *wm_pixbuf_create(int width, int height, const void *argb, size_t stride);
 
+/// A new, transparent buffer of width x height pixels whose pixels the caller
+/// draws into right away through `*data` (stride width * 4), before the buffer
+/// is handed to the scene. Saves the copy of `wm_pixbuf_create`.
+struct wlr_buffer *wm_pixbuf_create_blank(int width, int height, void **data);
+
 #endif

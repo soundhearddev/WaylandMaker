@@ -41,6 +41,8 @@ const Drawn = struct {
     geo_y: i32,
     /// The three border colours (a reload changes them).
     colors: [3]u32,
+    /// The content size the borders are drawn around (`View.frameSize`).
+    frame: [2]i32,
 };
 
 pub const View = struct {
@@ -65,6 +67,9 @@ pub const View = struct {
     /// is not asked to draw twice for the same thing. Consumed by `configure`.
     first_size: ?manage.InitialSize = null,
     first_tiled: bool = false,
+    /// The configure carrying the last new size, until the client has
+    /// answered it. While set, the borders follow what is really on screen.
+    pending_serial: ?u32 = null,
     /// The entry of this window in the toplevel list for taskbars (while mapped).
     foreign: ?*wlr.ExtForeignToplevelHandleV1 = null,
 
@@ -135,7 +140,7 @@ pub const View = struct {
         if (c.fullscreen) |f| _ = toplevel.setFullscreen(f);
         if (c.size) |s| {
             const same = if (first_size) |fs| fs.w == s.w and fs.h == s.h else false;
-            if (!same) _ = toplevel.setSize(s.w, s.h);
+            if (!same) view.pending_serial = toplevel.setSize(s.w, s.h);
         }
     }
 
@@ -153,6 +158,7 @@ pub const View = struct {
             .geo_x = geo.x,
             .geo_y = geo.y,
             .colors = .{ cfg.border_focused, cfg.border_unfocused, cfg.border_floating },
+            .frame = view.frameSize(p),
         };
         if (view.last) |l| if (std.meta.eql(l, drawn)) return;
         const was_hidden = view.last == null;
@@ -201,7 +207,30 @@ pub const View = struct {
             view.surface_tree.node.setEnabled(false);
         }
 
-        view.placeBorders(cfg, p);
+        view.placeBorders(cfg, p, drawn.frame);
+    }
+
+    /// The borders belong to the picture, not to the wish: a window that was
+    /// just told a bigger size (maximize) keeps its frame around the old
+    /// buffer until the new one is there, and both change in the same frame.
+    /// A smaller size crops the old buffer at once.
+    fn frameSize(view: *const View, p: manage.Placement) [2]i32 {
+        const full = [2]i32{ p.rect.w, p.rect.h };
+        if (view.pending_serial == null or p.mode == .fullscreen or p.dockapp_up != null) return full;
+        const toplevel = view.toplevel orelse return full;
+        const geo = toplevel.base.geometry;
+        if (geo.width <= 0 or geo.height <= 0) return full;
+        return .{ @min(full[0], geo.width), @min(full[1], geo.height) };
+    }
+
+    /// On a client commit: move the borders along right away, without waiting
+    /// for a manage pass, so that the next frame has both.
+    fn syncFrame(view: *View) void {
+        const last = if (view.last) |*l| l else return;
+        const frame = view.frameSize(last.p);
+        if (std.meta.eql(frame, last.frame)) return;
+        last.frame = frame;
+        view.placeBorders(&view.server.wm.cfg, last.p, frame);
     }
 
     fn layerIndex(mode: types.Mode) usize {
@@ -212,15 +241,15 @@ pub const View = struct {
         };
     }
 
-    fn placeBorders(view: *View, cfg: *const config.Config, p: manage.Placement) void {
+    fn placeBorders(view: *View, cfg: *const config.Config, p: manage.Placement, frame: [2]i32) void {
         const bw = p.border_width;
         if (p.border == .none or bw <= 0) {
             for (view.borders) |b| b.node.setEnabled(false);
             return;
         }
         const color = manage.rgba(manage.borderRgb(p.border, cfg));
-        const w = p.rect.w;
-        const h = p.rect.h;
+        const w = frame[0];
+        const h = frame[1];
         // top, bottom, left, right
         const boxes = [4]Rect{
             .{ .x = -bw, .y = -bw, .w = w + 2 * bw, .h = bw },
@@ -280,6 +309,11 @@ pub const View = struct {
             }
             return;
         }
+        if (view.pending_serial) |serial| {
+            // Serials wrap around: "at least as new as", not ">=".
+            if (@as(i32, @bitCast(base.current.configure_serial -% serial)) >= 0) view.pending_serial = null;
+        }
+        view.syncFrame();
         if (view.win) |win| {
             const geo = base.geometry;
             const old_w = win.actual_w;
@@ -336,6 +370,7 @@ pub const View = struct {
     fn closeModelWindow(view: *View) void {
         const win = view.win orelse return;
         view.win = null;
+        view.pending_serial = null;
         view.foreignDestroy();
         view.tree.node.setEnabled(false);
         if (view.server.focused == view) view.server.focused = null;

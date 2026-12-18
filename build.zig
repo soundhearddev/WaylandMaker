@@ -345,6 +345,15 @@ pub fn build(b: *std.Build) void {
 
     // ---- compositor and probe ------------------------------------------
 
+    // One switch for both halves of RDP: the helper process (`wmaker-rdp`, C,
+    // FreeRDP 3) and the supervisor in the compositor (rdp.zig). Off: neither
+    // is built, and `zig build` needs no FreeRDP. The virtual keyboard/pointer
+    // and screen-capture protocols stay either way: wtype, wlrctl and
+    // screenshot tools use them as well.
+    const rdp = b.option(bool, "rdp", "build the RDP service: wmaker-rdp and its supervisor in wmaker-wl (needs FreeRDP 3, OpenSSL 3, wayland-scanner)") orelse false;
+    const build_options = b.addOptions();
+    build_options.addOption(bool, "rdp", rdp);
+
     const exe = addCompositor(
         b,
         imports,
@@ -353,16 +362,16 @@ pub fn build(b: *std.Build) void {
         use_llvm,
         "wmaker-wl",
         "src/main.zig",
+        build_options,
     );
 
     b.installArtifact(exe);
     installSession(b);
 
     // The RDP helper is C against FreeRDP 3, which not every machine has:
-    // it is built only on request (`zig build -Drdp=true`). wmaker-wl itself
-    // always has the RDP hooks; without the helper `rdp_toggle` says so in
-    // the log.
-    if (b.option(bool, "rdp", "also build wmaker-rdp, the RDP service (needs FreeRDP 3, OpenSSL 3, wayland-scanner)") orelse false) {
+    // built only on request (`zig build -Drdp=true`). Without it wmaker-wl
+    // has a stub for the supervisor and `rdp_toggle` says so in the log.
+    if (rdp) {
         b.installArtifact(addRdpHelper(b, target, optimize));
     }
 
@@ -374,6 +383,7 @@ pub fn build(b: *std.Build) void {
         use_llvm,
         "wlr-probe",
         "src/probe.zig",
+        build_options,
     );
 
     const probe_step = b.step(
@@ -543,6 +553,7 @@ fn addCompositor(
     use_llvm: bool,
     name: []const u8,
     root: []const u8,
+    build_options: *std.Build.Step.Options,
 ) *std.Build.Step.Compile {
     const module = b.createModule(.{
         .root_source_file = b.path(root),
@@ -574,6 +585,7 @@ fn addCompositor(
     );
 
     linkCairo(b, module);
+    module.addOptions("build_options", build_options);
 
     module.linkSystemLibrary(
         "wlroots-0.20",

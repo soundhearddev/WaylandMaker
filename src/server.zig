@@ -39,7 +39,10 @@ const Power = @import("power.zig").Power;
 const Lock = @import("lock.zig").Lock;
 const MenuUi = @import("menu_scene.zig").MenuUi;
 const MiniUi = @import("mini_scene.zig").MiniUi;
-const Rdp = @import("rdp.zig").Rdp;
+const build_options = @import("build_options");
+/// `zig build -Drdp=true` builds the RDP supervisor in; without it a stub with
+/// the same interface stands in (rdp_off.zig).
+const Rdp = if (build_options.rdp) @import("rdp.zig").Rdp else @import("rdp_off.zig").Rdp;
 
 pub const Server = struct {
     gpa: std.mem.Allocator,
@@ -430,8 +433,9 @@ pub const Server = struct {
     /// second while the screen shows 60 to 240 pictures: the pass (layout of
     /// every output, the Dock) runs once per frame instead of once per event.
     pub fn manageOnFrame(server: *Server) void {
-        if (server.manage_on_frame) return;
         server.manage_on_frame = true;
+        // Also when the flag is up already: a frame asked for earlier may
+        // never come (its monitor went dark). wlroots merges the requests.
         server.requestFrames();
     }
 
@@ -479,10 +483,10 @@ pub const Server = struct {
         server.dock_ui.update();
         // The miniaturize outline, as far as the clock has got.
         server.mini_ui.update();
-        // Something still moves: ask for the next frame. The pass after it is
-        // paced by the monitor (see Monitor.onFrame), so an animation costs
-        // one pass per displayed frame and nothing when it ends.
-        if (server.wm.anim_active) server.requestFrames();
+        // Something still moves: the next pass runs at the start of the next
+        // frame (Monitor.onFrame), so what is shown is computed for that
+        // frame and not one frame old. Nothing runs once it ends.
+        if (server.wm.anim_active) server.manageOnFrame();
         server.armSettleTimer();
         server.armDockHoldTimer();
     }

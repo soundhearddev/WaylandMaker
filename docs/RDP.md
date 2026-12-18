@@ -30,7 +30,9 @@ sudo apt install libfreerdp-dev libwinpr-dev libssl-dev     # FreeRDP 3.x, OpenS
 zig build -Drdp=true          # also builds zig-out/bin/wmaker-rdp
 ```
 
-Without `-Drdp=true` nothing changes for the build; `rdp_toggle` then logs that the helper is missing.
+`-Drdp=true` builds both halves: the helper and the supervisor in wmaker-wl (`src/rdp.zig`). Without it
+`wmaker-wl` contains only a stub (`src/rdp_off.zig`), FreeRDP is not needed, and `rdp = true` / `rdp_toggle`
+just log that this build has no RDP. The virtual keyboard/pointer and capture protocols stay in either build.
 
 ## Use
 

@@ -62,6 +62,7 @@ const wm_files = @import("wm_files.zig");
 
 const Server = @import("server.zig").Server;
 
+pub extern "c" fn wm_pixbuf_create_blank(width: c_int, height: c_int, data: *?*anyopaque) ?*wlr.Buffer;
 pub extern "c" fn wm_pixbuf_create(width: c_int, height: c_int, argb: [*]const u8, stride: usize) ?*wlr.Buffer;
 
 const btn_left = 0x110;

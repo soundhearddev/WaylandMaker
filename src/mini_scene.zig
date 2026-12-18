@@ -25,7 +25,7 @@ const gfx = @import("gfx.zig");
 const dock_scene = @import("dock_scene.zig");
 const Server = @import("server.zig").Server;
 
-const wm_pixbuf_create = dock_scene.wm_pixbuf_create;
+const wm_pixbuf_create_blank = dock_scene.wm_pixbuf_create_blank;
 
 // Window Maker's `frame_gc` is an XOR/invert line that shows on any
 // background: a dark line inside a light one is visible on every background too.
@@ -93,19 +93,19 @@ pub const MiniUi = struct {
             break :blk n;
         };
 
-        const w: usize = @intCast(box.w);
-        const h: usize = @intCast(box.h);
-        const stride = w * 4;
-        const gpa = ui.server.gpa;
-        const bytes = gpa.alloc(u8, stride * h) catch return;
-        defer gpa.free(bytes);
-        @memset(bytes, 0);
-        var cv = gfx.Canvas.initForData(bytes.ptr, box.w, box.h, @intCast(stride)) catch return;
-        defer cv.deinit();
-        draw(&cv, frame, box.x, box.y);
-        cv.flush();
-
-        const buf = wm_pixbuf_create(box.w, box.h, bytes.ptr, stride) orelse return;
+        // Drawn straight into the buffer's own (zeroed) memory: no scratch
+        // copy of up to a whole screen per frame.
+        var data: ?*anyopaque = null;
+        const buf = wm_pixbuf_create_blank(box.w, box.h, &data) orelse return;
+        {
+            var cv = gfx.Canvas.initForData(@ptrCast(data.?), box.w, box.h, box.w * 4) catch {
+                buf.drop();
+                return;
+            };
+            defer cv.deinit();
+            draw(&cv, frame, box.x, box.y);
+            cv.flush();
+        }
         node.setBuffer(buf);
         buf.drop();
         node.setDestSize(box.w, box.h);

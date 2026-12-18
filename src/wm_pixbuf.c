@@ -66,3 +66,22 @@ struct wlr_buffer *wm_pixbuf_create(int width, int height, const void *argb, siz
     wlr_buffer_init(&pb->base, &pixbuf_impl, width, height);
     return &pb->base;
 }
+
+struct wlr_buffer *wm_pixbuf_create_blank(int width, int height, void **data) {
+    if (width <= 0 || height <= 0 || data == NULL) {
+        return NULL;
+    }
+    struct wm_pixbuf *pb = calloc(1, sizeof(*pb));
+    if (pb == NULL) {
+        return NULL;
+    }
+    pb->stride = (size_t)width * 4;
+    pb->data = calloc((size_t)height, pb->stride);
+    if (pb->data == NULL) {
+        free(pb);
+        return NULL;
+    }
+    wlr_buffer_init(&pb->base, &pixbuf_impl, width, height);
+    *data = pb->data;
+    return &pb->base;
+}
