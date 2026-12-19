@@ -234,6 +234,9 @@ pub const Keyboard = struct {
         // Any new press ends the repeat of the key held before.
         kb.stopRepeat();
 
+        // Escape cancels a drag and drop under way (a bind is not asked).
+        if (server.dnd.cancelOnKey(evdev)) return kb.consume(evdev);
+
         const syms = keys.candidates(keymap, state, server.wm.cfg.bind_layout, evdev + 8);
 
         // Switching terminals is the session's job and works whatever the

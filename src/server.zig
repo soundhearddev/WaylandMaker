@@ -30,6 +30,7 @@ const Popup = @import("view.zig").Popup;
 const Decoration = @import("view.zig").Decoration;
 const Keyboard = @import("keyboard.zig").Keyboard;
 const Cursor = @import("cursor.zig").Cursor;
+const Dnd = @import("dnd.zig").Dnd;
 const DockUi = @import("dock_scene.zig").DockUi;
 const layer = @import("layer.zig");
 const LayerSurface = layer.LayerSurface;
@@ -104,6 +105,8 @@ pub const Server = struct {
     xdg_shell: *wlr.XdgShell,
     seat: *wlr.Seat,
     cursor: Cursor = undefined,
+    /// Drag and drop between clients (dnd.zig).
+    dnd: Dnd = undefined,
     keyboards: wl.list.Head(Keyboard, .link) = undefined,
     pointers: libinput.Pointer.List = undefined,
     monitors: wl.list.Head(Monitor, .link) = undefined,
@@ -236,6 +239,7 @@ pub const Server = struct {
         server.lock = try Lock.create(server);
         errdefer server.lock.destroy();
         try server.cursor.init(server);
+        server.dnd.init(server);
         // Created last in the scene, so raised into its place: above the
         // floating windows, below the fullscreen ones.
         server.dock_above.node.placeAbove(&server.layers[1].node);
@@ -305,6 +309,7 @@ pub const Server = struct {
         server.request_set_cursor.link.remove();
         server.request_set_selection.link.remove();
         server.request_set_primary.link.remove();
+        server.dnd.deinit();
         server.cursor.deinit();
 
         server.dock_ui.destroy();

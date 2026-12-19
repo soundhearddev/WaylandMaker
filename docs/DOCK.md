@@ -30,6 +30,18 @@ dock_scene.zig   one scene node per tile        (compositor, to do)
 Tiles, grid, rows, running, launching, temporary tiles for DockApps and minimized windows, drawers, the Clip per
 workspace. `dockhost.update` runs it once per manage pass and reports `changed`.
 
+**Who has which room.** The Dock owns the edge column of its side (`dock_edge`) and the windows' work area keeps that
+column free (`Output.reserved`), on the primary output only. The Clip sits in a corner (`clip_corner`); its tiles run
+along the top or bottom edge, away from the corner, and down its own side edge. Rules that keep them apart
+(`Model.layout`, `wdock.findFreeSlot`; the invariant is tested for every side, corner, offset and screen size):
+
+- No Clip tile lies in the Dock's column, on either side. A Clip on the Dock's side therefore only uses the row along
+  the top or bottom edge; its tiles in that column (saved places, a changed side, a reload) move to the next free place.
+- On the Dock's side the Dock's rows stay clear of the Clip's corner tile: the Dock is placed below a top corner
+  and above a bottom one (`dock_offset` is the wish, not a promise). If the column and the corner tile do not both
+  fit on the screen, the corner tile loses, as before.
+- Clip tiles without a saved place are placed at the first layout, when the corner and the size of the screen are known.
+
 ### View: `Look` is the contract (done)
 
 `dock_view.plan` turns the model plus the interaction state (hover, drag, workspace) into a flat list of `Tile`s:

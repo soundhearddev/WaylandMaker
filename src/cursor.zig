@@ -205,6 +205,19 @@ pub const Cursor = struct {
         var lx: f64 = 0;
         var ly: f64 = 0;
         c.wlr_cursor.absoluteToLayoutCoords(event.device, event.x, event.y, &lx, &ly);
+        const dnd = &c.server.dnd;
+        if (dnd.byTouch()) {
+            // A drag by finger: the target is what lies under the finger, not
+            // the surface it began on.
+            dnd.follow(lx, ly);
+            if (c.hitAt(lx, ly)) |hit| {
+                c.server.seat.touchPointFocus(hit.surface, event.time_msec, event.touch_id, hit.sx, hit.sy);
+                c.server.seat.touchNotifyMotion(event.time_msec, event.touch_id, hit.sx, hit.sy);
+            } else {
+                c.server.seat.touchPointClearFocus(event.time_msec, event.touch_id);
+            }
+            return;
+        }
         c.server.seat.touchNotifyMotion(event.time_msec, event.touch_id, lx - slot.ox, ly - slot.oy);
     }
 
@@ -243,7 +256,15 @@ pub const Cursor = struct {
     fn hitAt(c: *Cursor, lx: f64, ly: f64) ?Hit {
         var sx: f64 = undefined;
         var sy: f64 = undefined;
-        const node = c.server.scene.tree.node.at(lx, ly, &sx, &sy) orelse return null;
+        var node = c.server.scene.tree.node.at(lx, ly, &sx, &sy) orelse return null;
+        // A drag icon lies under the pointer by design; what the pointer is
+        // over (the drop target) is what lies below it.
+        if (c.server.dnd.isIcon(node)) {
+            c.server.dnd.hide(false);
+            const below = c.server.scene.tree.node.at(lx, ly, &sx, &sy);
+            c.server.dnd.hide(true);
+            node = below orelse return null;
+        }
         if (node.type != .buffer) return null;
         const scene_buffer = wlr.SceneBuffer.fromNode(node);
         const scene_surface = wlr.SceneSurface.tryFromBuffer(scene_buffer) orelse return null;
@@ -373,6 +394,7 @@ pub const Cursor = struct {
         }
         const wm = server.wm;
         const seat = wm.seats.first();
+        server.dnd.follow(c.wlr_cursor.x, c.wlr_cursor.y);
         if (seat) |s| {
             s.pointer_x = @intFromFloat(c.wlr_cursor.x);
             s.pointer_y = @intFromFloat(c.wlr_cursor.y);
@@ -443,7 +465,8 @@ pub const Cursor = struct {
         if (seat) |s| s.hovered = hit_view.win;
 
         // focus_follows_mouse: hovering is a focus request, once per window.
-        if (wm.cfg.focus_follows_mouse and server.focused != hit_view) {
+        // (Not while dragging: windows would flash active as the icon passes.)
+        if (wm.cfg.focus_follows_mouse and !server.dnd.dragging() and server.focused != hit_view) {
             if (hit_view.win) |win| action.requestFocusFollow(wm, win, wm.cfg.focus_follows_mouse_scroll);
         }
     }
@@ -530,7 +553,7 @@ pub const Cursor = struct {
             btn_right => .resize,
             else => null,
         };
-        if (!server.lock.locked and op != null and keys.normalize(c.heldMods()) == keys.normalize(config.modsBits(wm.cfg.mouse_mod))) {
+        if (!server.lock.locked and !server.dnd.dragging() and op != null and keys.normalize(c.heldMods()) == keys.normalize(config.modsBits(wm.cfg.mouse_mod))) {
             if (seat) |s| if (hit) |h| if (h.view) |hv| if (hv.win) |win| {
                 c.beginOp(s, op.?, win, event.button);
                 return;
@@ -545,6 +568,7 @@ pub const Cursor = struct {
         }
 
         _ = server.seat.pointerNotifyButton(event.time_msec, event.button, event.state);
+        if (server.dnd.dragging()) return;
 
         // Click to focus: a window through the model; a layer surface that
         // wants the keyboard on demand takes it itself.

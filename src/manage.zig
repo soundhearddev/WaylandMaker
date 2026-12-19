@@ -2074,6 +2074,69 @@ test "the reserved column belongs to the primary output only" {
     try testing.expectEqual(types.Output.Insets{}, primary.reserved);
 }
 
+/// The part of a window's frame that is shown, in layout coordinates.
+fn shownRect(p: Placement) types.Rect {
+    if (p.clip) |c| return .{ .x = p.rect.x + c.x, .y = p.rect.y + c.y, .w = c.w, .h = c.h };
+    return .{ .x = p.rect.x - p.border_width, .y = p.rect.y - p.border_width, .w = p.rect.w + 2 * p.border_width, .h = p.rect.h + 2 * p.border_width };
+}
+
+fn rectsIntersect(a: types.Rect, b: types.Rect) bool {
+    return a.w > 0 and a.h > 0 and b.w > 0 and b.h > 0 and a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h;
+}
+
+test "tiled windows never show under the Dock's column: either side, with bars on any edge, while the strip scrolls" {
+    const bars = [_]?types.Rect{
+        null,
+        .{ .x = 40, .y = 0, .w = 1880, .h = 1080 }, // a bar at the left
+        .{ .x = 0, .y = 0, .w = 1880, .h = 1080 }, // at the right
+        .{ .x = 0, .y = 30, .w = 1920, .h = 1050 }, // at the top
+        .{ .x = 0, .y = 0, .w = 1920, .h = 1050 }, // at the bottom
+    };
+    var checked: usize = 0;
+    var clipped: usize = 0;
+    for ([_]config.DockEdge{ .left, .right }) |edge| for (bars) |usable| {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        f.wm.dock_shown = true;
+        f.wm.cfg.dock_edge = edge;
+        f.out.usable = usable;
+
+        var wins: [5]*Window = undefined;
+        for (&wins) |*w| {
+            w.* = try f.open("t");
+            f.pass();
+        }
+        // Scroll to both ends and wait for the animations to end.
+        for (0..6) |step| {
+            f.press(if (step < 3) .focus_left else .focus_right);
+            var guard: usize = 0;
+            while (guard < 200) : (guard += 1) {
+                f.pass();
+                if (!f.wm.anim_active) break;
+            }
+            const col: types.Rect = if (edge == .left)
+                .{ .x = f.out.rect.x, .y = f.out.rect.y, .w = dock_model.tile, .h = f.out.rect.h }
+            else
+                .{ .x = f.out.rect.x + f.out.rect.w - dock_model.tile, .y = f.out.rect.y, .w = dock_model.tile, .h = f.out.rect.h };
+            for (wins) |w| {
+                const p = f.rec.lastPlace(w) orelse continue;
+                if (!p.visible or p.mode != .tiled) continue;
+                checked += 1;
+                if (p.clip != null) clipped += 1;
+                if (rectsIntersect(shownRect(p), col)) {
+                    std.debug.print("window shown under the Dock: edge={s} bar={any} step={d}: shown {any}, column {any}\n", .{ @tagName(edge), usable, step, shownRect(p), col });
+                    return error.WindowUnderTheDock;
+                }
+            }
+        }
+    };
+    // It did look at something: windows were shown, and some of them were
+    // scrolled partly under the Dock (their `clip` hides that part).
+    try testing.expect(checked > 100);
+    try testing.expect(clipped > 0);
+}
+
 const dockapp_mod = @import("dockapp.zig");
 
 test "a config load that changes the Dock rebuilds the model; the tiles keep following the programs" {

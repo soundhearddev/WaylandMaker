@@ -3,8 +3,19 @@
 - [ ] **Title bars.** There are none; windows only have a border. Draw them as scene
       rectangles and text. It also unlocks the `NoTitlebar`, `NoResizebar`, `NoCloseButton` and `NoMiniaturizeButton`
       attributes (see [INTEGRATION.md](INTEGRATION.md)).
-- [ ] **Docks: space and overlap.** Under some conditions tiles or windows overlap the Dock. I still need to
-      pin down which edge, how many outputs and which tiles are involved, then fix it.
+- [x] **Docks: space and overlap.** Pinned down with exhaustive model tests (every side, corner, `dock_offset`, screen
+      size, and a Dock that changes side between two layouts, as on a reload), then fixed. One output only: the Dock and
+      its reserved column exist on the primary output (other outputs reserve nothing, tested). *Windows never
+      overlap the Dock*: tiled windows shown under its column (also scrolled partly under it, also with layer-shell bars
+      on any edge) is tested and does not happen. What overlapped were **tiles**, when the Dock and the Clip were on the
+      same side (`dock_edge = "left"` with the default `clip_corner = "top_left"`, or right and `top_right`): (1) the
+      Dock's logo (with `dock_offset = 0`) or a Drawer pushed to the bottom row lay on the Clip's corner tile, (2) the
+      Clip's tiles, which run down the screen edge from the corner, lay on the Dock's tiles, (3) with a full Clip or a
+      small screen the Clip's row along the top reached the Dock's column on the far side. A fourth fault came up
+      beside it: Clip tiles without a saved place were placed for a 1920 x 1080 screen and the top left corner, and
+      the first layout only adopted the real corner, so with another corner or a smaller screen they lay off the screen.
+      Now: no Clip tile in the Dock's column on either side, the Dock's rows stay clear of the Clip's corner tile,
+      tiles without a saved place are placed at the first layout (see docs/DOCK.md, "Who has which room").
 - [ ] **Dock and Clip on every output**, or selectable per output. For now they are on the primary monitor
       (`monitor(..., { primary = true })`).
 - [ ] **Several seats.** Menu and Dock belong to the first bound `wl_seat`; other seats get no pointer and
@@ -86,7 +97,16 @@
       user file` (≈ 0.35 ms with ~40 options, rules and binds). Not worth lazy loading.* Still open: icon directories,
       `WMState`, autostart, and the time to the first frame.
 - [ ] Measure input latency from key press to the committed frame. The path runs through the queue, `manageDirty`, and one pass.
-- [ ] Measure configuration reload latency from `SIGHUP` to completion using large configurations with many includes. Reloading must not block a frame.
+- [x] Measure configuration reload latency from `SIGHUP` to completion using large configurations with many includes. Reloading must not block a frame.
+      Bench cases `reload: ...` run `manage.reload` (the reload, which the pass does between two frames) with real
+      files in a temporary directory and 200 windows on four outputs: config.lua with its includes, RootMenu,
+      WMWindowAttributes, commands, monitor rules. ReleaseFast, container, warm page cache, p50 / p99:
+      no files 0.42 / 0.54 ms, 20 includes + 200 binds + 100 menu entries + 50 rules 0.70 / 0.78 ms, 200 includes +
+      900 binds + 500 menu entries + 300 rules 2.2 / 2.3 ms (ReleaseSafe 2.7 / 3.1 ms). That is about 8 µs per include
+      and fits in one frame at 120 Hz (8.3 ms), which the budget of the largest case now enforces (`bench --check`).
+      The signal itself adds no wait: `SIGHUP` sets `reload_pending` and starts a pass. What the compositor does
+      around the reload (keymap, libinput, Dock tiles and their icons, redraw) is not in the model; it is part of
+      "Benchmark the real compositor".
 - [x] Investigate `process.spawn` overhead with large address spaces. `process.zig` already uses `posix_spawnp` (glibc
       clones with `CLONE_VM`, no page tables are copied). Measured with a parent holding 0 / 512 / 2048 MB:
       `posix_spawn` 0.68 / 0.65 / 0.64 ms, `fork`+`exec` 0.87 / 4.4 / 29 ms. Nothing to change.

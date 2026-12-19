@@ -319,9 +319,25 @@ fn cornerOf(dock: *const Dock, ex: i32, ey: i32) Corner {
     return .none;
 }
 
+/// A Clip sits in a corner of the screen (Model.layout puts it there), the Dock
+/// in the edge column of its side. On the same side they share that column:
+/// the Clip's tiles must not run down it, or they lie on the Dock's tiles.
+/// (Window Maker has the same overlap; its Dock and Clip normally sit on
+/// opposite sides, and wmaker-wl's defaults do too.)
+pub fn clipSharesDockSide(scr: *const Screen, clip: *const Dock) bool {
+    if (clip.kind != .clip or scr.no_dock) return false;
+    const dock = scr.dock orelse return false;
+    const clip_on_right = clip.x_pos > 0;
+    return dock.on_right_side == clip_on_right;
+}
+
 /// Where a new icon goes: the next slot along the edge, away from the
 /// corner (Clip in a corner), otherwise the first free slot on a spiral
 /// around the main tile. Returns {x, y} indices, or null if full.
+///
+/// A Clip on the Dock's side (`clipSharesDockSide`) does not use the column of
+/// the Dock: its tiles go along the top or bottom edge only. On the other
+/// side the Dock's column is the last one of that run, which stays free.
 pub fn findFreeSlot(scr: *const Screen, dock: *const Dock) Allocator.Error!?[2]i32 {
     const gpa = scr.gpa;
     if (dock.kind == .drawer) {
@@ -348,9 +364,13 @@ pub fn findFreeSlot(scr: *const Screen, dock: *const Dock) Allocator.Error!?[2]i
     };
     if (ex < dock.x_pos) ex = dock.x_pos;
 
+    const shared = clipSharesDockSide(scr, dock);
     const corner = cornerOf(dock, ex, ey);
     if (corner != .none) {
-        const hcount: usize = @intCast(@min(@as(i32, @intCast(dock.icons.len)), @divTrunc(scr.width, icon_size)));
+        // The run along the top or bottom edge ends before the Dock's column
+        // when that is on the far side.
+        const columns = @divTrunc(scr.width, icon_size) - @as(i32, if (!shared and !scr.no_dock and scr.dock != null) 1 else 0);
+        const hcount: usize = @intCast(@max(0, @min(@as(i32, @intCast(dock.icons.len)), columns)));
         const vcount: usize = @intCast(@min(@as(i32, @intCast(dock.icons.len)), @divTrunc(scr.height, icon_size)));
         const hmap = try gpa.alloc(bool, hcount + 1);
         defer gpa.free(hmap);
@@ -380,7 +400,7 @@ pub fn findFreeSlot(scr: *const Screen, dock: *const Dock) Allocator.Error!?[2]i
         while (i < top) : (i += 1) {
             var x: i32 = 0;
             var y: i32 = 0;
-            if (i < vcount and !vmap[i]) {
+            if (i < vcount and !vmap[i] and !shared) {
                 y = @intCast(i);
             } else if (i < hcount and !hmap[i]) {
                 x = @intCast(i);
@@ -410,6 +430,15 @@ pub fn findFreeSlot(scr: *const Screen, dock: *const Dock) Allocator.Error!?[2]i
     };
     for (scr.global_icons.items) |b| slot_map[Ofs.at(b.xindex, b.yindex, r, mwidth)] = true;
 
+    // The Dock's column is not free for a Clip, on whichever side it is.
+    const Col = struct {
+        fn free(sc: *const Screen, d: *const Dock, tx: i32) bool {
+            if (d.kind != .clip or sc.no_dock) return true;
+            const dk = sc.dock orelse return true;
+            return tx != dk.x_pos;
+        }
+    };
+
     var i: i32 = 1;
     while (i <= r) : (i += 1) {
         var x: i32 = -i;
@@ -417,20 +446,20 @@ pub fn findFreeSlot(scr: *const Screen, dock: *const Dock) Allocator.Error!?[2]i
             const tx = dock.x_pos + x * icon_size;
             var y: i32 = -i;
             var ty = dock.y_pos + y * icon_size;
-            if (!slot_map[Ofs.at(x, y, r, mwidth)] and scr.onScreen(tx, ty)) return .{ x, y };
+            if (!slot_map[Ofs.at(x, y, r, mwidth)] and scr.onScreen(tx, ty) and Col.free(scr, dock, tx)) return .{ x, y };
             y = i;
             ty = dock.y_pos + y * icon_size;
-            if (!slot_map[Ofs.at(x, y, r, mwidth)] and scr.onScreen(tx, ty)) return .{ x, y };
+            if (!slot_map[Ofs.at(x, y, r, mwidth)] and scr.onScreen(tx, ty) and Col.free(scr, dock, tx)) return .{ x, y };
         }
         var y: i32 = -i + 1;
         while (y <= i - 1) : (y += 1) {
             const ty = dock.y_pos + y * icon_size;
             var x2: i32 = -i;
             var tx = dock.x_pos + x2 * icon_size;
-            if (!slot_map[Ofs.at(x2, y, r, mwidth)] and scr.onScreen(tx, ty)) return .{ x2, y };
+            if (!slot_map[Ofs.at(x2, y, r, mwidth)] and scr.onScreen(tx, ty) and Col.free(scr, dock, tx)) return .{ x2, y };
             x2 = i;
             tx = dock.x_pos + x2 * icon_size;
-            if (!slot_map[Ofs.at(x2, y, r, mwidth)] and scr.onScreen(tx, ty)) return .{ x2, y };
+            if (!slot_map[Ofs.at(x2, y, r, mwidth)] and scr.onScreen(tx, ty) and Col.free(scr, dock, tx)) return .{ x2, y };
         }
     }
     return null;

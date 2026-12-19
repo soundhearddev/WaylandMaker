@@ -72,6 +72,10 @@ pub const Slot = struct {
     /// false once the tile was taken away: the index stays reserved so
     /// references held by menus and presses never point at another tile.
     alive: bool = true,
+    /// A Clip tile that had no saved place and got the first free one before
+    /// the first `layout`, when the model knows neither the corner nor the size
+    /// of the screen. That layout places it again.
+    auto_placed: bool = false,
     /// A window of this application is open (set by ui.zig every sync).
     running: bool = false,
     /// The application was started from this tile and has no window yet
@@ -301,6 +305,7 @@ pub const Model = struct {
         const reach: u32 = @intCast(@max(dock.icons.len, wdock.dock_max_icons));
         const in_reach = @abs(copy.x) <= reach and @abs(copy.y) <= reach;
         var xy: [2]i32 = undefined;
+        var auto_placed = false;
         switch (copy.place) {
             .dock => {
                 if (in_reach and copy.y != 0 and !occupied(dock, 0, copy.y) and wdock.getDrawer(&m.scr, copy.y) == null) {
@@ -310,7 +315,10 @@ pub const Model = struct {
             .clip => {
                 if (in_reach and (copy.x != 0 or copy.y != 0) and !occupied(dock, copy.x, copy.y)) {
                     xy = .{ copy.x, copy.y };
-                } else xy = (try wdock.findFreeSlot(&m.scr, dock)) orelse return error.Full;
+                } else {
+                    xy = (try wdock.findFreeSlot(&m.scr, dock)) orelse return error.Full;
+                    auto_placed = !m.laid_out;
+                }
             },
             .drawer => xy = (try wdock.findFreeSlot(&m.scr, dock)) orelse return error.Full,
         }
@@ -318,7 +326,7 @@ pub const Model = struct {
         errdefer wdock.detach(&m.scr, dock, gi);
         if (omnipresent) _ = wdock.makeIconOmnipresent(&m.scr, gi, true);
 
-        const new: Slot = .{ .app = copy, .gi = gi };
+        const new: Slot = .{ .app = copy, .gi = gi, .auto_placed = auto_placed };
         try m.slots.append(gpa, new);
         return m.slots.items.len - 1;
     }
@@ -711,22 +719,87 @@ pub const Model = struct {
         // The Clip's tiles lie on the side of the corner that points into
         // the screen (see wdock.findFreeSlot): when the Clip changes sides,
         // they change sides with it, or they would end up off the screen.
-        const flip_x = m.laid_out and clipOnLeft(corner) != clipOnLeft(m.clip_corner);
-        const flip_y = m.laid_out and clipOnTop(corner) != clipOnTop(m.clip_corner);
+        // The first layout only adopts the corner: tiles with a saved place
+        // were saved for it. (Those without one are placed below.)
+        const first = !m.laid_out;
+        const flip_x = !first and clipOnLeft(corner) != clipOnLeft(m.clip_corner);
+        const flip_y = !first and clipOnTop(corner) != clipOnTop(m.clip_corner);
         m.laid_out = true;
         m.clip_corner = corner;
         if (flip_x or flip_y) mirrorClips(m, flip_x, flip_y);
 
+        // On the same side the Clip's tile sits in the Dock's column, in its
+        // top or bottom row: the Dock's rows stay clear of that one.
+        const shared = m.scr.dock != null and clipOnLeft(corner) == !dock_right;
         if (m.scr.dock) |dock| {
             if (dock.on_right_side != dock_right) wdock.swap(&m.scr, dock);
             const x: i32 = if (dock_right) w - tile else 0;
-            const y = m.clampDockY(dock_y, h);
+            const avoid_top: i32 = if (shared and clipOnTop(corner)) tile else 0;
+            const avoid_bottom: i32 = if (shared and !clipOnTop(corner)) tile else 0;
+            const y = m.clampDockY(dock_y, h, avoid_top, avoid_bottom);
             if (dock.x_pos != x or dock.y_pos != y) wdock.moveDock(&m.scr, dock, x, y);
         }
         const cx: i32 = if (clipOnLeft(corner)) 0 else w - tile;
         const cy: i32 = if (clipOnTop(corner)) 0 else h - tile;
         for (m.scr.clips.items) |c| {
             if (flip_x or flip_y or c.x_pos != cx or c.y_pos != cy) wdock.moveDock(&m.scr, c, cx, cy);
+        }
+        if (first) m.placeTilesWithoutSavedPlace();
+        m.moveClipTilesOutOfDockColumn();
+    }
+
+    /// Clip tiles that had no saved place were put where a Clip in the top
+    /// left corner of a 1920 x 1080 screen has room, the only thing known
+    /// when the model was built. Now that the corner, the size and the side of
+    /// the Dock are known, each gets its first free place again, in order.
+    fn placeTilesWithoutSavedPlace(m: *Model) void {
+        // All off their old places first, so that none blocks another.
+        var old: std.ArrayList([2]i32) = .empty;
+        defer old.deinit(m.gpa);
+        for (m.slots.items) |*sl| {
+            if (!sl.auto_placed) continue;
+            old.append(m.gpa, .{ sl.gi.xindex, sl.gi.yindex }) catch return; // nothing moved yet
+        }
+        var k: usize = 0;
+        for (m.slots.items) |sl| {
+            if (!sl.auto_placed) continue;
+            sl.gi.xindex = 0;
+            sl.gi.yindex = 0;
+        }
+        for (m.slots.items) |*sl| {
+            if (!sl.auto_placed) continue;
+            defer k += 1;
+            sl.auto_placed = false;
+            const clip = sl.gi.dock orelse continue;
+            if ((wdock.findFreeSlot(&m.scr, clip) catch null)) |free| {
+                sl.gi.xindex = free[0];
+                sl.gi.yindex = free[1];
+            } else { // the screen is full: it keeps the old place
+                sl.gi.xindex = old.items[k][0];
+                sl.gi.yindex = old.items[k][1];
+            }
+        }
+        for (m.scr.clips.items) |c| wdock.moveDock(&m.scr, c, c.x_pos, c.y_pos);
+    }
+
+    /// No Clip tile may lie in the Dock's column. Saved places, a Clip that
+    /// changed sides, and a Dock that did (a reload) put some there: on the
+    /// Dock's side the Clip's own column is that column, on the other side
+    /// it is the far end of the Clip's row. Each goes to the next free place.
+    fn moveClipTilesOutOfDockColumn(m: *Model) void {
+        const dock = m.scr.dock orelse return;
+        for (m.scr.clips.items) |c| {
+            var moved = false;
+            for (c.icons) |maybe| {
+                const b = maybe orelse continue;
+                if (b.main or b.x_pos != dock.x_pos) continue;
+                const free = (wdock.findFreeSlot(&m.scr, c) catch null) orelse continue;
+                if (c.x_pos + free[0] * tile == dock.x_pos) continue; // no better place
+                b.xindex = free[0];
+                b.yindex = free[1];
+                moved = true;
+            }
+            if (moved) wdock.moveDock(&m.scr, c, c.x_pos, c.y_pos);
         }
     }
 
@@ -762,12 +835,15 @@ pub const Model = struct {
     }
 
     /// The Dock's top edge for the wish `want`: as near to it as it can be
-    /// with every tile and every Drawer still on the screen. (If the column
-    /// is taller than the screen, only the logo is kept on it.)
-    fn clampDockY(m: *const Model, want: i32, h: i32) i32 {
+    /// with every tile and every Drawer still on the screen, and `avoid_top`
+    /// / `avoid_bottom` pixels at the ends free for the Clip's corner tile.
+    /// (If the column does not fit with those, it is placed without them; if
+    /// it is taller than the screen, only the logo is kept on it.)
+    fn clampDockY(m: *const Model, want: i32, h: i32, avoid_top: i32, avoid_bottom: i32) i32 {
         const r = m.rowRange();
         const lo = -r[0] * tile;
         const hi = h - (r[1] + 1) * tile;
+        if (lo + avoid_top <= hi - avoid_bottom) return std.math.clamp(want, lo + avoid_top, hi - avoid_bottom);
         if (lo > hi) return std.math.clamp(want, 0, @max(0, h - tile));
         return std.math.clamp(want, lo, hi);
     }
@@ -1466,4 +1542,103 @@ test "Model: setConfigNames switches between names of different monitors" {
     try std.testing.expectEqualStrings("Home", m.workspaceName(0).?);
     try std.testing.expectEqualStrings("Web", m.workspaceName(1).?);
     try std.testing.expect(!try m.setConfigNames(&.{}));
+}
+
+fn tilesOverlap(ax: i32, ay: i32, bx: i32, by: i32) bool {
+    return ax < bx + tile and bx < ax + tile and ay < by + tile and by < ay + tile;
+}
+
+test "Dock, Drawers and Clip never share a tile: every side, corner, offset, screen size, and a changed side" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Dock tiles in rows 1 and 3, a Drawer in row 5; a Clip with eight tiles
+    // that have no place yet and three saved in the Dock's column (x = 0): what
+    // a Clip that sat on the other side, or an older version, leaves behind.
+    var apps: std.ArrayList(dockapp.DockApp) = .empty;
+    try apps.append(a, mk("a", .dock, 0, 1));
+    try apps.append(a, mk("b", .dock, 0, 3));
+    for (0..8) |i| try apps.append(a, .{ .name = try std.fmt.allocPrint(a, "c{d}", .{i}), .command = &.{"c"}, .place = .clip, .workspace = 0 });
+    try apps.append(a, .{ .name = "e1", .command = &.{"e"}, .place = .clip, .workspace = 0, .x = 0, .y = 1 });
+    try apps.append(a, .{ .name = "e2", .command = &.{"e"}, .place = .clip, .workspace = 0, .x = 0, .y = 2 });
+    try apps.append(a, .{ .name = "e3", .command = &.{"e"}, .place = .clip, .workspace = 1, .x = 0, .y = -1 });
+    const drawers = [_]dockapp.DrawerInfo{.{ .row = 5 }};
+
+    const sizes = [_][2]i32{ .{ 1920, 800 }, .{ 800, 600 }, .{ 640, 480 } };
+    const corners = [_]config.ClipCorner{ .top_left, .top_right, .bottom_left, .bottom_right };
+    for (sizes) |sz| for ([_]bool{ false, true }) |right| for (corners) |corner| for ([_]i32{ 0, 64, 200, sz[1] - tile }) |dy| {
+        var m = try Model.init(std.testing.allocator, .{ .apps = apps.items, .drawers = &drawers }, &.{}, 2);
+        defer m.deinit();
+        // First with the Dock on the other side (what the saved positions
+        // were made for), then on this one: the reload that moves a Dock.
+        m.layout(sz[0], sz[1], !right, dy, corner);
+        m.layout(sz[0], sz[1], right, dy, corner);
+
+        var dock_tiles: std.ArrayList([2]i32) = .empty;
+        defer dock_tiles.deinit(std.testing.allocator);
+        for (m.scr.dock.?.icons) |maybe| if (maybe) |i| try dock_tiles.append(std.testing.allocator, .{ i.x_pos, i.y_pos });
+        for (m.scr.drawers.items) |d| for (d.icons) |maybe| if (maybe) |i| try dock_tiles.append(std.testing.allocator, .{ i.x_pos, i.y_pos });
+
+        for (m.scr.clips.items) |c| for (c.icons) |maybe| {
+            const t = maybe orelse continue;
+            if (!m.scr.onScreen(t.x_pos, t.y_pos)) {
+                std.debug.print("off screen: {d}x{d} dock_right={} corner={s} dock_y={d}: clip tile ({d},{d}) index ({d},{d})\n", .{ sz[0], sz[1], right, @tagName(corner), dy, t.x_pos, t.y_pos, t.xindex, t.yindex });
+                return error.TileOffScreen;
+            }
+            for (dock_tiles.items) |d| {
+                if (tilesOverlap(t.x_pos, t.y_pos, d[0], d[1])) {
+                    std.debug.print("overlap: {d}x{d} dock_right={} corner={s} dock_y={d}: clip tile ({d},{d}) on a Dock/Drawer tile ({d},{d})\n", .{ sz[0], sz[1], right, @tagName(corner), dy, t.x_pos, t.y_pos, d[0], d[1] });
+                    return error.TilesOverlap;
+                }
+            }
+        };
+        for (dock_tiles.items) |d| {
+            if (!m.scr.onScreen(d[0], d[1])) {
+                std.debug.print("off screen: {d}x{d} dock_right={} corner={s} dock_y={d}: Dock/Drawer tile ({d},{d})\n", .{ sz[0], sz[1], right, @tagName(corner), dy, d[0], d[1] });
+                return error.TileOffScreen;
+            }
+        }
+    };
+}
+
+test "Model.layout: the Dock gives the Clip's corner tile its place on the same side, and keeps its offset elsewhere" {
+    const apps = [_]dockapp.DockApp{ mk("a", .dock, 0, 1), mk("b", .dock, 0, 2) };
+    var m = try Model.init(std.testing.allocator, .{ .apps = &apps }, &.{}, 1);
+    defer m.deinit();
+    const dock = m.scr.dock.?;
+
+    // Dock on the left, Clip top left: the logo cannot be at the top.
+    m.layout(1000, 800, false, 0, .top_left);
+    try std.testing.expectEqual(@as(i32, tile), dock.y_pos);
+    // Clip bottom left: the lowest tile (row 2) stays above the corner.
+    m.layout(1000, 800, false, 5000, .bottom_left);
+    try std.testing.expectEqual(@as(i32, 800 - 2 * tile - tile - tile), dock.y_pos);
+    // Opposite sides: the offset is the user's, down to the edges.
+    m.layout(1000, 800, true, 0, .top_left);
+    try std.testing.expectEqual(@as(i32, 0), dock.y_pos);
+    m.layout(1000, 800, true, 5000, .bottom_left);
+    try std.testing.expectEqual(@as(i32, 800 - 3 * tile), dock.y_pos);
+    // A screen too small for the column and the corner tile: as before the
+    // fix, the corner tile loses.
+    m.layout(1000, 3 * tile, false, 0, .top_left);
+    try std.testing.expectEqual(@as(i32, 0), dock.y_pos);
+}
+
+test "Model.layout: Clip tiles without a saved place are on the screen after the first layout, whatever corner and size" {
+    var apps: [6]dockapp.DockApp = undefined;
+    for (&apps) |*a| a.* = .{ .name = "c", .command = &.{"c"}, .place = .clip, .workspace = 0, .x = 0, .y = 0 };
+    for ([_]config.ClipCorner{ .top_left, .top_right, .bottom_left, .bottom_right }) |corner| {
+        // The model is built for a 1920 x 1080 screen; this one is smaller.
+        var m = try Model.init(std.testing.allocator, .{ .apps = &apps }, &.{}, 1);
+        defer m.deinit();
+        m.layout(640, 480, true, 0, corner);
+        var n: usize = 0;
+        for (m.currentClip().icons) |maybe| {
+            const t = maybe orelse continue;
+            try std.testing.expect(m.scr.onScreen(t.x_pos, t.y_pos));
+            n += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 7), n); // the Clip's own tile and six more
+    }
 }

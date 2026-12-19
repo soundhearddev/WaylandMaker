@@ -27,6 +27,12 @@
 //                 on): the pass that moves its windows away and the pass that
 //                 gives them back, and the same five times within a second,
 //                 where the monitor settle time folds it into one change
+//   reload        a config reload as the manage pass does it (manage.reload:
+//                 config.lua with its includes, RootMenu, WMWindowAttributes,
+//                 the commands, the monitor rules, applied to 200 windows on
+//                 four outputs), from files in a temporary directory: nothing
+//                 there, a medium and a large configuration. The pass runs it
+//                 between two frames, so what it takes is a frame that is late
 //   text          Pango/Cairo as the menus and the Dock use them (wm_text.c,
 //                 gfx.measureText): drawing short strings in three and in five
 //                 faces taken in turn (the faces of the config: menu title,
@@ -696,6 +702,99 @@ fn runMeasure(c: *MeasureCtx) !void {
     }
 }
 
+// ---- reload ----------------------------------------------------------------------
+
+const ReloadSize = struct { includes: usize, binds: usize, menu_items: usize, rules: usize };
+
+/// Key combinations that are all different: every non-empty set of modifiers
+/// with a letter, a digit or an F key (15 x 60 = 900).
+fn benchBindKey(buf: []u8, i: usize) []const u8 {
+    const mods = [_][]const u8{ "Super", "Shift", "Ctrl", "Alt" };
+    const keys = "abcdefghijklmnopqrstuvwxyz0123456789";
+    const m = i % 15 + 1;
+    const k = i / 15;
+    var w: std.Io.Writer = .fixed(buf);
+    for (mods, 0..) |name, bit| {
+        if (m & (@as(usize, 1) << @intCast(bit)) != 0) w.print("{s}+", .{name}) catch unreachable;
+    }
+    if (k < keys.len) {
+        w.print("{c}", .{keys[k]}) catch unreachable;
+    } else {
+        w.print("F{d}", .{k - keys.len + 1}) catch unreachable;
+    }
+    return w.buffered();
+}
+
+/// Writes config.lua (with `includes` files of its own), RootMenu and
+/// WMWindowAttributes into `dir`.
+fn writeBenchConfig(io: std.Io, a: std.mem.Allocator, dir: []const u8, sz: ReloadSize) !void {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, dir);
+    var main_text: std.Io.Writer.Allocating = .init(a);
+    defer main_text.deinit();
+    const w = &main_text.writer;
+    try w.writeAll("workspace_count = 4\nouter_gap = 10\nanimations = true\n");
+
+    var bind_no: usize = 0;
+    const per_file = if (sz.includes > 0) (sz.binds + sz.includes - 1) / sz.includes else 0;
+    var f: usize = 0;
+    while (f < sz.includes) : (f += 1) {
+        var inc: std.Io.Writer.Allocating = .init(a);
+        defer inc.deinit();
+        var k: usize = 0;
+        while (k < per_file and bind_no < sz.binds) : ({
+            k += 1;
+            bind_no += 1;
+        }) {
+            var kb: [64]u8 = undefined;
+            try inc.writer.print("bind(\"{s}\", \"spawn true\")\n", .{benchBindKey(&kb, bind_no)});
+        }
+        try inc.writer.print("-- include {d}\n", .{f});
+        const path = try std.fmt.allocPrint(a, "{s}/inc{d}.lua", .{ dir, f });
+        defer a.free(path);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = inc.written() });
+        try w.print("include(\"inc{d}.lua\")\n", .{f});
+    }
+    // Binds that no include took (no includes at all).
+    while (bind_no < sz.binds) : (bind_no += 1) {
+        var kb: [64]u8 = undefined;
+        try w.print("bind(\"{s}\", \"spawn true\")\n", .{benchBindKey(&kb, bind_no)});
+    }
+    const cfg_path = try std.fmt.allocPrint(a, "{s}/config.lua", .{dir});
+    defer a.free(cfg_path);
+    try cwd.writeFile(io, .{ .sub_path = cfg_path, .data = main_text.written() });
+
+    if (sz.menu_items > 0) {
+        var m: std.Io.Writer.Allocating = .init(a);
+        defer m.deinit();
+        try m.writer.writeAll("\"Applications\" MENU\n");
+        const groups = 10;
+        for (0..groups) |g| {
+            try m.writer.print("  \"Group {d}\" MENU\n", .{g});
+            for (0..sz.menu_items / groups) |i| try m.writer.print("    \"Program {d}-{d}\" EXEC program-{d}-{d} --flag\n", .{ g, i, g, i });
+            try m.writer.print("  \"Group {d}\" END\n", .{g});
+        }
+        try m.writer.writeAll("  \"Exit\" EXIT\n\"Applications\" END\n");
+        const path = try std.fmt.allocPrint(a, "{s}/RootMenu", .{dir});
+        defer a.free(path);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = m.written() });
+    }
+    if (sz.rules > 0) {
+        var r: std.Io.Writer.Allocating = .init(a);
+        defer r.deinit();
+        try r.writer.writeAll("{\n");
+        for (0..sz.rules) |i| try r.writer.print("  \"app{d}.Class{d}\" = {{ Omnipresent = Yes; StartWorkspace = {d}; NoBorder = No; }};\n", .{ i, i, i % 4 });
+        try r.writer.writeAll("}\n");
+        const path = try std.fmt.allocPrint(a, "{s}/WMWindowAttributes", .{dir});
+        defer a.free(path);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = r.written() });
+    }
+}
+
+fn runReload(h: *Hot) !void {
+    manage.reload(&h.wm);
+}
+
 const TraceCtx = struct { i: u32 = 0 };
 
 fn runTrace(c: *TraceCtx) !void {
@@ -856,6 +955,37 @@ fn runCases(io: std.Io, gpa: std.mem.Allocator, o: Opts) !void {
         if (!h.sane()) return error.HotplugLostAWindow;
         try measure(io, o, "hotplug: 5 flaps in 1 s", n, 100, 40_000, h, runFlapping);
         if (!h.sane()) return error.HotplugLostAWindow;
+    }
+    // Reload: manage.reload with real files, 200 windows on four outputs.
+    {
+        // The budgets say "not a frame": the largest must fit in one frame at
+        // 120 Hz (8.3 ms), the others in less.
+        const sizes = [_]struct { name: []const u8, sz: ReloadSize, budget_us: u64 }{
+            .{ .name = "reload: no files", .sz = .{ .includes = 0, .binds = 0, .menu_items = 0, .rules = 0 }, .budget_us = 2_000 },
+            .{ .name = "reload: 20 includes, 200 binds", .sz = .{ .includes = 20, .binds = 200, .menu_items = 100, .rules = 50 }, .budget_us = 4_000 },
+            .{ .name = "reload: 200 incl, 900 binds, menu", .sz = .{ .includes = 200, .binds = 900, .menu_items = 500, .rules = 300 }, .budget_us = 8_300 },
+        };
+        const base = try std.fmt.allocPrint(mgpa, "/tmp/wmaker-bench-reload-{d}", .{std.c.getpid()});
+        defer mgpa.free(base);
+        defer std.Io.Dir.cwd().deleteTree(io, base) catch {};
+        defer config.config_dir_override = null;
+        const h = try Hot.init(mgpa, io, 200);
+        defer h.deinit();
+        for (sizes, 0..) |c, i| {
+            const dir = try std.fmt.allocPrint(mgpa, "{s}/{d}", .{ base, i });
+            defer mgpa.free(dir);
+            try writeBenchConfig(io, mgpa, dir, c.sz);
+            config.config_dir_override = dir;
+            // Once outside the timing: the files must load without a warning
+            // and every window must still be there, else the case says less
+            // than its name.
+            manage.reload(&h.wm);
+            if (h.wm.cfg.parse_warnings != 0) return error.ReloadBenchConfigHasWarnings;
+            if (h.wm.cfg.binds.len < c.sz.binds) return error.ReloadBenchBindsNotLoaded;
+            if (!h.sane()) return error.ReloadLostAWindow;
+            const reps = if (o.quick) @as(usize, 20) else 200;
+            try measure(io, o, c.name, 200, reps, c.budget_us, h, runReload);
+        }
     }
     // Text: what drawing and measuring a string costs (16 per call).
     {
