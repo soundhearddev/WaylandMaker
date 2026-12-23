@@ -572,6 +572,8 @@ fn showAll(wm: *WindowManager, out: *Output) void {
 /// fullscreen window has to be a normal window again before it can change
 /// layer.
 pub fn toggleFloating(wm: *WindowManager, w: *Window) void {
+    // `window_layout = "classic"`: every window floats, there is nothing to toggle.
+    if (wm.cfg.window_layout == .classic) return;
     workspace.leaveFullscreen(w);
     switch (w.mode) {
         .tiled => workspace.floatWindow(wm, w),

@@ -42,6 +42,7 @@ pub fn begin(wm: *WindowManager, seat: *Seat, op: types.PointerOp, win: ?*Window
     seat.op_dx = 0;
     seat.op_dy = 0;
     seat.op_detached = false;
+    seat.op_lock_x = false;
     seat.op_button_down = true;
 
     // Which corner a resize pulls on: the one nearest the pointer. A
@@ -194,7 +195,7 @@ pub fn resizedRect(seat: *const Seat, w: *const Window, min_size: i32) types.Rec
     var r = seat.op_start_rect;
     const min = @max(min_size, 1);
 
-    var nw = if (seat.op_resize_left) r.w - seat.op_dx else r.w + seat.op_dx;
+    var nw = if (seat.op_lock_x) r.w else if (seat.op_resize_left) r.w - seat.op_dx else r.w + seat.op_dx;
     var nh = if (seat.op_resize_top) r.h - seat.op_dy else r.h + seat.op_dy;
     const c = w.clampSize(@max(nw, min), @max(nh, min), min);
     nw = c.w;
@@ -202,7 +203,7 @@ pub fn resizedRect(seat: *const Seat, w: *const Window, min_size: i32) types.Rec
 
     // Growing from the left/top edge moves the origin so the opposite edge
     // stays put.
-    if (seat.op_resize_left) r.x += r.w - nw;
+    if (seat.op_resize_left and !seat.op_lock_x) r.x += r.w - nw;
     if (seat.op_resize_top) r.y += r.h - nh;
     r.w = nw;
     r.h = nh;

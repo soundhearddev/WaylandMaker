@@ -9,6 +9,8 @@ width_step = 0.1
 min_window_size = 120
 center_focused_column = "on_overflow"   -- on_overflow | always | never
 new_window = "new_column"               -- new_column | stack
+window_layout = "classic"        -- classic: every window floats, as in Window Maker | scrolling: niri-style strip of columns
+window_placement = "auto"        -- classic layout, where a new window opens: auto | smart | cascade | random | center
 focus_new_windows = true         -- a new window takes the keyboard focus (false: opens in the background)
 -- ---- external monitors ------------------------------------------------------
 output_order = "position"        -- position (left to right) | connection: order of focus_output_next/prev
@@ -57,6 +59,20 @@ border_width = 2
 border_focused = "#d8a657"
 border_unfocused = "#3c3836"
 border_floating = "#7daea3"
+-- Window Maker's title bar (miniaturize button left, close button right) and resize bar
+titlebar = true                  -- a title bar on every window (NoTitlebar in WMWindowAttributes: one application)
+resizebar = true                 -- with titlebar: floating windows also get the 8 px resize bar (NoResizebar)
+title_justify = "center"         -- left | center | right
+title_clearance = 0              -- Window Maker's WindowTitleClearance
+title_min_height = 0             -- WindowTitleMinHeight
+title_max_height = 10000         -- WindowTitleMaxHeight
+title_focused_back = "#000000"   -- FTitleBack
+title_focused_text = "#ffffff"   -- FTitleColor
+title_pfocused_back = "#666666"  -- PTitleBack (gray40): a window whose dialog has the focus
+title_pfocused_text = "#ffffff"  -- PTitleColor
+title_unfocused_back = "#aaaaaa" -- UTitleBack
+title_unfocused_text = "#000000" -- UTitleColor
+resizebar_back = "#aaaaaa"       -- ResizebarBack
 
 -- ---- Dock, Clip and Drawers: the NeXT look ---------------------------------------
 -- A tile is a diagonal gradient from `from` to `to`, framed by a two-line
@@ -79,6 +95,7 @@ arrow_hot = "#ffffff"            -- the arrow under the pointer
 -- Pango font descriptions: "Family [Style] Size". Applied on the next reload.
 font_menu_title = "Sans Bold 9"    -- title bar of a menu (the menu is as high as its font)
 font_menu = "Sans 9"               -- rows of a menu (about Window Maker's 12 px)
+font_window_title = "Sans Bold 9"  -- title of a window (Window Maker's WindowTitleFont)
 font_dock = "Sans 8"               -- the workspace name in the Clip
 font_dock_logo = "Sans Bold 22"    -- the "WM" of the Dock's first tile
 font_dock_number = "Sans Bold 20"  -- the workspace number in the Clip

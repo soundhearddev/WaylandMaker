@@ -28,6 +28,8 @@ const types = model.types;
 const backend = @import("backend.zig");
 const keys = @import("keys.zig");
 const pointer_op = @import("pointer_op.zig");
+const manage = @import("manage.zig");
+const titlebar = @import("titlebar.zig");
 
 const layer = @import("layer.zig");
 const Server = @import("server.zig").Server;
@@ -71,6 +73,10 @@ pub const Cursor = struct {
     op_x: f64 = 0,
     op_y: f64 = 0,
     op_button: u32 = 0,
+    /// A press on a button of a title bar, until the button is let go.
+    deco_press: ?DecoPress = null,
+    /// The last press on a title bar (a second one soon after is a double click).
+    last_title_click: struct { win: ?*types.Window = null, ms: u32 = 0 } = .{},
 
     motion: wl.Listener(*wlr.Pointer.event.Motion) = .init(onMotion),
     motion_absolute: wl.Listener(*wlr.Pointer.event.MotionAbsolute) = .init(onMotionAbsolute),
@@ -95,6 +101,13 @@ pub const Cursor = struct {
     /// `view` is null for a surface that is not a window: a layer surface (a
     /// launcher, a bar) or one of their popups. Those get the pointer too.
     const Hit = struct { view: ?*View, surface: *wlr.Surface, sx: f64, sy: f64 };
+
+    /// A part of Window Maker's frame (title bar, button, resize bar) under the pointer.
+    const DecoHit = struct { view: *View, win: *types.Window, part: titlebar.Part };
+    const DecoPress = struct { view: *View, part: titlebar.Part };
+
+    /// Double clicks on a title bar are this close in time (ms).
+    const double_click_ms: u32 = 400;
 
     pub fn init(c: *Cursor, server: *Server) !void {
         c.* = .{
@@ -271,6 +284,104 @@ pub const Cursor = struct {
         return .{ .view = View.fromNode(node), .surface = scene_surface.surface, .sx = sx, .sy = sy };
     }
 
+    /// The part of a window's frame at the point, if that is what lies on
+    /// top there. The frame is not a surface, so `hitAt` does not see it.
+    fn decoAt(c: *Cursor, lx: f64, ly: f64) ?DecoHit {
+        if (c.server.lock.locked) return null;
+        var sx: f64 = undefined;
+        var sy: f64 = undefined;
+        const node = c.server.scene.tree.node.at(lx, ly, &sx, &sy) orelse return null;
+        if (node.type != .buffer) return null;
+        const scene_buffer = wlr.SceneBuffer.fromNode(node);
+        if (wlr.SceneSurface.tryFromBuffer(scene_buffer) != null) return null;
+        const view = View.fromNode(node) orelse return null;
+        const d = view.deco orelse return null;
+        const win = view.win orelse return null;
+        const part = d.partOfNode(node, sx);
+        if (part == .none) return null;
+        return .{ .view = view, .win = win, .part = part };
+    }
+
+    /// A view is going away: forget a press that held it.
+    pub fn forgetView(c: *Cursor, view: *View) void {
+        if (c.deco_press) |dp| if (dp.view == view) {
+            c.deco_press = null;
+        };
+    }
+
+    /// The pointer is over the frame of a window: no client has it, the
+    /// resize bar shows the resize image, hovering counts as for a surface.
+    fn hoverDeco(c: *Cursor, seat: ?*types.Seat, d: DecoHit) void {
+        const server = c.server;
+        const name: ?[*:0]const u8 = switch (d.part) {
+            .resize_left => "bottom_left_corner",
+            .resize_right => "bottom_right_corner",
+            .resize_middle => "bottom_side",
+            else => null,
+        };
+        if (name) |n| {
+            c.wlr_cursor.setXcursor(c.xcursor, n);
+            c.image_default = false;
+        } else if (!c.image_default) {
+            c.wlr_cursor.setXcursor(c.xcursor, "default");
+            c.image_default = true;
+        }
+        server.seat.pointerNotifyClearFocus();
+        c.deactivate();
+        if (seat) |s| s.hovered = d.win;
+        const wm = server.wm;
+        if (wm.cfg.focus_follows_mouse and !server.dnd.dragging() and server.focused != d.view) {
+            action.requestFocusFollow(wm, d.win, wm.cfg.focus_follows_mouse_scroll);
+        }
+    }
+
+    /// A left press on the frame of a window.
+    fn pressDeco(c: *Cursor, seat: ?*types.Seat, event: *wlr.Pointer.event.Button, d: DecoHit) void {
+        const wm = c.server.wm;
+        switch (d.part) {
+            .left_button, .right_button => {
+                if (d.view.deco) |dc| dc.pressed = d.part;
+                c.deco_press = .{ .view = d.view, .part = d.part };
+                d.view.refreshDeco();
+                action.requestFocus(wm, d.win);
+            },
+            .title => {
+                action.requestFocus(wm, d.win);
+                const last = c.last_title_click;
+                if (last.win == d.win and event.time_msec -% last.ms < double_click_ms) {
+                    c.last_title_click = .{};
+                    // Window Maker shades the window; here a tiled one fills the
+                    // work area (its column is maximized) and back.
+                    if (d.win.column) |col| manage.requestMaximize(wm, d.win, !col.isMaximized());
+                    return;
+                }
+                c.last_title_click = .{ .win = d.win, .ms = event.time_msec };
+                if (seat) |s| c.beginOp(s, .move, d.win, event.button);
+            },
+            .resize_left, .resize_middle, .resize_right => {
+                const s = seat orelse return;
+                c.beginOp(s, .resize, d.win, event.button);
+                if (s.op_state != .requested) return;
+                // The bar is below the window: the corner handles pull the
+                // bottom and their side; the middle only the height.
+                s.op_resize_top = false;
+                s.op_resize_left = d.part == .resize_left;
+                s.op_lock_x = d.part == .resize_middle;
+            },
+            .none => {},
+        }
+    }
+
+    /// The button was let go over the same button it was pressed on.
+    fn clickDecoButton(c: *Cursor, win: *types.Window, part: titlebar.Part) void {
+        const wm = c.server.wm;
+        switch (part) {
+            .left_button => manage.requestMinimize(wm, win),
+            .right_button => backend.closeWindow(win.obj),
+            else => {},
+        }
+    }
+
     // ---- events ----------------------------------------------------------------------
 
     fn onMotion(listener: *wl.Listener(*wlr.Pointer.event.Motion), event: *wlr.Pointer.event.Motion) void {
@@ -411,6 +522,21 @@ pub const Cursor = struct {
             }
         }
 
+        // A title-bar button that is held follows the pointer: pushed in while
+        // the pointer is over it, up again when it leaves.
+        if (c.deco_press) |dp| {
+            const over = c.decoAt(c.wlr_cursor.x, c.wlr_cursor.y);
+            const on_it = if (over) |o| o.view == dp.view and o.part == dp.part else false;
+            if (dp.view.deco) |dc| {
+                const want: titlebar.Part = if (on_it) dp.part else .none;
+                if (dc.pressed != want) {
+                    dc.pressed = want;
+                    dp.view.refreshDeco();
+                }
+            }
+            return;
+        }
+
         // An open menu has the pointer wherever it is.
         if (server.menu_ui.motion(c.wlr_cursor.x, c.wlr_cursor.y)) {
             if (!c.image_default) {
@@ -428,8 +554,9 @@ pub const Cursor = struct {
         // a floating window moved onto it): the window then takes it, as the
         // eye sees it. A press the Dock holds keeps the pointer.
         const hit_or_none = c.hitAt(c.wlr_cursor.x, c.wlr_cursor.y);
+        const deco_hit = c.decoAt(c.wlr_cursor.x, c.wlr_cursor.y);
         if (!server.lock.locked) {
-            if (hit_or_none == null or server.dock_ui.pressing()) {
+            if ((hit_or_none == null and deco_hit == null) or server.dock_ui.pressing()) {
                 if (server.dock_ui.motion(c.wlr_cursor.x, c.wlr_cursor.y)) {
                     if (!c.image_default) {
                         c.wlr_cursor.setXcursor(c.xcursor, "default");
@@ -443,6 +570,11 @@ pub const Cursor = struct {
             } else {
                 server.dock_ui.pointerLeft();
             }
+        }
+
+        if (deco_hit) |d| {
+            c.hoverDeco(seat, d);
+            return;
         }
 
         const hit = hit_or_none orelse {
@@ -483,7 +615,8 @@ pub const Cursor = struct {
     fn dockHasPointer(c: *Cursor) bool {
         if (c.server.lock.locked) return false;
         if (c.server.dock_ui.pressing()) return true;
-        return c.hitAt(c.wlr_cursor.x, c.wlr_cursor.y) == null;
+        return c.hitAt(c.wlr_cursor.x, c.wlr_cursor.y) == null and
+            c.decoAt(c.wlr_cursor.x, c.wlr_cursor.y) == null;
     }
 
     /// Is the surface under the pointer a DockApp's (the program in a Dock tile)?
@@ -529,6 +662,28 @@ pub const Cursor = struct {
         {
             c.buttons_down += 1;
             return;
+        }
+
+        // Window Maker's title bar, its buttons and the resize bar: they are
+        // the window manager's, clients never see these presses.
+        if (!server.lock.locked and event.button == btn_left) {
+            if (c.deco_press) |dp| if (!pressed) {
+                c.deco_press = null;
+                c.buttons_down -|= 1;
+                if (dp.view.deco) |dc| dc.pressed = .none;
+                dp.view.refreshDeco();
+                if (c.decoAt(c.wlr_cursor.x, c.wlr_cursor.y)) |o| {
+                    if (o.view == dp.view and o.part == dp.part) c.clickDecoButton(o.win, dp.part);
+                }
+                return;
+            };
+            if (pressed and !server.dnd.dragging() and keys.normalize(c.heldMods()) != keys.normalize(config.modsBits(wm.cfg.mouse_mod))) {
+                if (c.decoAt(c.wlr_cursor.x, c.wlr_cursor.y)) |d| {
+                    c.buttons_down += 1;
+                    c.pressDeco(seat, event, d);
+                    return;
+                }
+            }
         }
 
         if (event.state == .released) {

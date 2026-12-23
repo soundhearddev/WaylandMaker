@@ -1,8 +1,26 @@
 # TODO
 
-- [ ] **Title bars.** There are none; windows only have a border. Draw them as scene
-      rectangles and text. It also unlocks the `NoTitlebar`, `NoResizebar`, `NoCloseButton` and `NoMiniaturizeButton`
-      attributes (see [INTEGRATION.md](INTEGRATION.md)).
+- [x] **Window layout and title bars.** `window_layout = "classic"` (every window floats, Window Maker's
+      placement in `placement.zig`, `window_placement`) or `"scrolling"` (the strip); the default config has `classic`.
+      Title bar, miniaturize and close buttons and resize bar are a port of Window Maker's `framewin.c` (new style;
+      `titlebar.zig`, `framegeom.zig`, `titlebar_scene.zig`), switched by `titlebar`, with `NoTitlebar` and
+      `NoResizebar` working. Tested on the model (`framegeom.zig`, `placement.zig`, `manage.zig`); the drawing and the
+      mouse handling (`titlebar_scene.zig`, `cursor.zig`) are **not compiled or run yet**, expect small fixes.
+      Still open:
+  - [ ] **wlprefs pages** for `window_layout`, `window_placement`, `titlebar`, `resizebar`, `title_justify`,
+        `title_clearance`, `title_min_height`, `title_max_height`, the seven title colours and `font_window_title`
+        (the options exist in `config.lua`; wlprefs does not know them yet: `wlprefs/src/settings.zig` for the keys,
+        `panels.zig` "Window Handling" for the widgets, `window.zig` key list).
+  - [ ] **Window menu** (right click on a title bar; Window Maker: Maximize, Miniaturize, Shade, Hide, Move To,
+        Attributes, Close). Needs a window-specific menu in `menu_model.zig`; `cursor.zig` `pressDeco` has the place
+        (`.title` with the right button).
+  - [ ] **Shade** (Window Maker's double click on a title bar; here a double click only maximizes a tiled window's column).
+  - [ ] `NoCloseButton` / `NoMiniaturizeButton` attributes (`titlebar.parts` has `want_left` / `want_right` for it).
+  - [ ] Title bar styles `old` and `next` (`TitleBarStyle`), gradient / pixmap textures, themes for the title colours,
+        title bar for DockApps never (as in Window Maker).
+  - [ ] `window_placement = "manual"` (click the place).
+  - [ ] Right / middle click on a title bar, mouse wheel on it (Window Maker: window list, shade).
+  - [ ] Pushed-button look and the `PTitleBack` ("persistent focus") state need a look with real windows.
 - [x] **Docks: space and overlap.** Pinned down with exhaustive model tests (every side, corner, `dock_offset`, screen
       size, and a Dock that changes side between two layouts, as on a reload), then fixed. One output only: the Dock and
       its reserved column exist on the primary output (other outputs reserve nothing, tested). *Windows never
@@ -33,7 +51,7 @@
       (`pkill -HUP wmaker-wl`) covers the main need, new config without restarting the session.
 - [ ] **Dock menus: *Keep Application*, *Rename Workspace*, Info Panel.** The rest of the tile menus is done
       (`dock_menu.zig`; model tested, not run with a real pointer).
-- [ ] **Window menus** (the root menu and the window list are done): they need the title bars, see [TODO wlroots.md](TODO%20wlroots.md).
+- [ ] **Window menus** (the root menu and the window list are done): the title bars exist now, see the sub-list of "Window layout and title bars" above.
 
 - [x] Detect mirrored monitors and treat them as one (`outputs.updateMirrors`, `Output.mirror`, see [MONITORS.md](MONITORS.md);
       tested on the model only). Still open: layer-shell panels that sit on the mirror output are not merged with those

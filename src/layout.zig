@@ -14,6 +14,8 @@
 const std = @import("std");
 const types = @import("types.zig");
 const config = @import("config.zig");
+const titlebar = @import("titlebar.zig");
+const placement = @import("placement.zig");
 
 const Rect = types.Rect;
 const Window = types.Window;
@@ -221,11 +223,13 @@ pub fn compute(ws: *Workspace, cfg: *const config.Config, follow: bool) void {
             const bw = win.borderWidth(cfg); // NoBorder: the slot is all content
 
             const outer_x = work.x + col.x - strip.scroll_x + strip.offset_x;
+            // The title bar sits inside the slot, above the client area.
+            const th = titlebar.top(cfg, win);
             win.target = .{
                 .x = outer_x + bw,
-                .y = y + bw,
+                .y = y + bw + th,
                 .w = @max(1, col.width - 2 * bw),
-                .h = @max(1, h_outer - 2 * bw),
+                .h = @max(1, h_outer - 2 * bw - th),
             };
             y += h_outer + cfg.gap;
         }
@@ -248,18 +252,23 @@ fn computeFloating(ws: *Workspace, cfg: *const config.Config) void {
     const out = ws.output;
     var it = ws.floating.first();
     while (it) |win| : (it = types.nextFloating(win)) {
-        if (!win.has_float_rect) initFloatRect(win, out, cfg);
+        if (!win.has_float_rect) {
+            if (cfg.window_layout == .classic) placeClassic(ws, win, cfg) else initFloatRect(win, out, cfg);
+        }
         // A floating window moves freely, over the Dock as well (the Dock
         // only keeps tiled windows out of its strip). What must stay on
         // screen is a strip to grab it by, and where the Dock is drawn over
         // windows (`dock_on_top`) that strip stays out of the Dock's column,
         // or the window could be dragged where it cannot be reached again.
         const area = if (cfg.dock_on_top) out.workArea() else out.areaUnderDock();
+        // The title bar (and the border above it) must stay on screen: it is
+        // what you grab. `float_rect` is the client area under it.
+        const above = titlebar.top(cfg, win) + win.borderWidth(cfg);
         const local: Rect = .{
             .x = area.x - out.rect.x,
-            .y = area.y - out.rect.y,
+            .y = area.y - out.rect.y + above,
             .w = area.w,
-            .h = area.h,
+            .h = area.h - above,
         };
         keepReachable(&win.float_rect, local);
         win.target = .{
@@ -294,6 +303,66 @@ pub fn initFloatRect(win: *Window, out: *const Output, cfg: *const config.Config
         .w = w,
         .h = h,
     };
+    win.has_float_rect = true;
+}
+
+/// `window_layout = "classic"`: the first position of a floating window, by
+/// Window Maker's rules (placement.zig). The frame (title bar, border, resize
+/// bar) is what is placed; `float_rect` is the client area inside it.
+fn placeClassic(ws: *Workspace, win: *Window, cfg: *const config.Config) void {
+    const out = ws.output;
+    const work = out.workArea();
+    const bw = win.borderWidth(cfg);
+    const th = titlebar.top(cfg, win);
+    const rb = titlebar.bottom(cfg, win);
+    const extra_h = th + rb + 2 * bw;
+    const extra_w = 2 * bw;
+
+    // The size: as `initFloatRect` has it, but the frame must fit the work area.
+    initFloatRect(win, out, cfg);
+    win.float_rect.h = @max(1, @min(win.float_rect.h, work.h - extra_h));
+    win.float_rect.w = @max(1, @min(win.float_rect.w, work.w - extra_w));
+    const fw = win.float_rect.w + extra_w;
+    const fh = win.float_rect.h + extra_h;
+
+    // The frames of the others (output-local coordinates are not needed:
+    // everything is in layout coordinates, like `work`).
+    var buf: [64]placement.Box = undefined;
+    var n: usize = 0;
+    var it = ws.floating.first();
+    while (it) |o| : (it = types.nextFloating(o)) {
+        if (o == win or !o.has_float_rect or n >= buf.len) continue;
+        const obw = o.borderWidth(cfg);
+        const ot = titlebar.top(cfg, o);
+        buf[n] = .{
+            .x = out.rect.x + o.float_rect.x - obw,
+            .y = out.rect.y + o.float_rect.y - ot - obw,
+            .w = o.float_rect.w + 2 * obw,
+            .h = o.float_rect.h + ot + titlebar.bottom(cfg, o) + 2 * obw,
+        };
+        n += 1;
+    }
+
+    const mode: placement.Mode = switch (cfg.window_placement) {
+        .auto => .auto,
+        .smart => .smart,
+        .cascade => .cascade,
+        .random => .random,
+        .center => .center,
+    };
+    const seed = (@as(u64, @intCast(@intFromPtr(win))) *% 0x9e3779b97f4a7c15) +% ws.cascade_index;
+    const pos = placement.place(
+        mode,
+        .{ .x = work.x, .y = work.y, .w = work.w, .h = work.h },
+        buf[0..n],
+        fw,
+        fh,
+        titlebar.titleHeight(cfg),
+        &ws.cascade_index,
+        seed,
+    );
+    win.float_rect.x = pos.x - out.rect.x + bw;
+    win.float_rect.y = pos.y - out.rect.y + bw + th;
     win.has_float_rect = true;
 }
 

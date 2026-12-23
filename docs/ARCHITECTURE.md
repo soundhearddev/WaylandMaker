@@ -200,8 +200,8 @@ remapping made them wrong. `bind_layout` pins bindings to one layout if needed.
 
 ## Known limitations
 
-- No title bars or other window decoration. Dragging a tiled window makes it float; there is no
-  drag-reordering of columns.
+- Title bars are Window Maker's new style only, without window menu and shading (see TITLEBAR.md).
+  Dragging a tiled window makes it float unless `tiled_drag = "reorder"`.
 - The root menu, window list, Dock, Clip and DockApps are not ported yet (`attic/`).
 - No layer-shell, so no panels or launchers that need it.
 - One seat only. Touch and tablets are ignored.

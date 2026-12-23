@@ -116,6 +116,11 @@ pub const Window = struct {
     /// Fullscreen bookkeeping.
     restore: Restore = .tiled,
 
+    /// It floats only because `window_layout = "classic"` says so (and no
+    /// rule or hint would float it): it goes back into the strip when the
+    /// layout changes to `scrolling` (manage.syncLayout).
+    forced_float: bool = false,
+
     /// Window Maker "Omnipresent": follows the user to every workspace.
     /// Only meaningful while floating (see isOmnipresent).
     sticky: bool = false,
@@ -318,6 +323,8 @@ pub const Workspace = struct {
     /// Bottom -> top. New/raised floating windows are appended.
     floating: wl.list.Head(Window, .floating_link),
     fullscreen: ?*Window = null,
+    /// `window_placement` cascade / random: how many windows were placed.
+    cascade_index: u32 = 0,
 
     /// Which layer has keyboard focus intent: tiled strip or floating.
     /// `focus_toggle_floating` flips this.
@@ -476,6 +483,8 @@ pub const Seat = struct {
     /// Which edges a resize moves (from the pointer position at start).
     op_resize_left: bool = false,
     op_resize_top: bool = false,
+    /// A resize that keeps the width (the middle of the resize bar).
+    op_lock_x: bool = false,
     /// Latest known pointer position (global), for edge selection.
     pointer_x: i32 = 0,
     pointer_y: i32 = 0,
@@ -494,6 +503,10 @@ pub const WindowManager = struct {
 
     /// Source of `Window.min_order`.
     min_counter: u64 = 0,
+
+    /// The `window_layout` the windows are arranged for; manage.syncLayout
+    /// moves them when the config says another one.
+    layout_applied: config.WindowLayout = .scrolling,
 
     /// The output the user is working on. Set whenever focus lands on a
     /// window (that window's output) and by focus_output_next/prev, which

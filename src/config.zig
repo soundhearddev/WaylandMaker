@@ -110,6 +110,34 @@ pub const TiledDrag = enum {
     reorder,
 };
 
+/// How windows are laid out (`window_layout`).
+pub const WindowLayout = enum {
+    /// A horizontally scrolling strip of columns (niri style). Dialogs and
+    /// windows with a fixed size still float.
+    scrolling,
+    /// A classic window manager: every window floats, as in Window Maker.
+    /// `window_placement` decides where a new one opens.
+    classic,
+};
+
+/// Where a new floating window opens in the `classic` layout. Window Maker's
+/// `WindowPlacement` (placement.c) without `manual`, which asks the user to
+/// click the place.
+pub const WindowPlacement = enum {
+    /// In the middle if nothing lies there, else the first free place, else cascaded.
+    auto,
+    /// Where it covers the least of the other windows.
+    smart,
+    /// Each one a title bar lower and to the right of the last.
+    cascade,
+    random,
+    /// In the middle; when it does not fit, like `auto`.
+    center,
+};
+
+/// Where the title of a window stands in its title bar (`title_justify`).
+pub const TitleJustify = enum { left, center, right };
+
 pub const NewWindowMode = enum {
     /// Open new windows in a fresh column right of the focused one.
     new_column,
@@ -272,6 +300,11 @@ pub const Config = struct {
     min_window_size: i32 = 120,
     center_focused_column: CenterMode = .on_overflow,
     new_window: NewWindowMode = .new_column,
+    /// `scrolling` (niri-style strip of columns) or `classic` (every window
+    /// floats, like Window Maker). Switching on a reload moves the windows.
+    window_layout: WindowLayout = .scrolling,
+    /// Where a new window opens when `window_layout = "classic"`.
+    window_placement: WindowPlacement = .auto,
 
     /// Extra space kept free on each side of the work area.
     strut_left: i32 = 0,
@@ -305,6 +338,33 @@ pub const Config = struct {
     border_focused: u32 = 0xd8a657,
     border_unfocused: u32 = 0x3c3836,
     border_floating: u32 = 0x7daea3,
+
+    // ---- title bars (titlebar.zig): Window Maker's frame ---------------------
+    /// Window Maker's title bar: the title, a miniaturize button on the left
+    /// and a close button on the right, above every window. `NoTitlebar` in
+    /// WMWindowAttributes turns it off for one application.
+    titlebar: bool = false,
+    /// With `titlebar`: floating windows also get Window Maker's resize bar
+    /// (8 px below the window, handles in the corners). `NoResizebar` turns it
+    /// off for one application.
+    resizebar: bool = true,
+    title_justify: TitleJustify = .center,
+    /// Window Maker's WindowTitleClearance, WindowTitleMinHeight, WindowTitleMaxHeight.
+    title_clearance: i32 = 0,
+    title_min_height: i32 = 0,
+    title_max_height: i32 = max_pixels,
+    /// FTitleBack / FTitleColor (focused), PTitleBack / PTitleColor (the
+    /// window whose dialog has the focus), UTitleBack / UTitleColor
+    /// (unfocused), ResizebarBack. Window Maker's defaults.
+    title_focused_back: u32 = 0x000000,
+    title_focused_text: u32 = 0xffffff,
+    title_pfocused_back: u32 = 0x666666,
+    title_pfocused_text: u32 = 0xffffff,
+    title_unfocused_back: u32 = 0xaaaaaa,
+    title_unfocused_text: u32 = 0x000000,
+    resizebar_back: u32 = 0xaaaaaa,
+    /// Window Maker's WindowTitleFont ("Sans:bold:pixelsize=12").
+    font_window_title: [:0]const u8 = "Sans Bold 9",
 
     // ---- look of the Dock, the Clip and the Drawers (style.zig) -------------
     // Window Maker's NeXT look. A tile is a diagonal gradient `from` -> `to`
@@ -1487,6 +1547,9 @@ const colour_options = [_][]const u8{
     "tile_hot_to",    "logo_from",        "logo_to",
     "logo_text",      "tile_text",        "bevel_light",
     "bevel_dark",     "arrow",            "arrow_hot",
+    "title_focused_back",   "title_focused_text",   "title_pfocused_back",
+    "title_pfocused_text",  "title_unfocused_back", "title_unfocused_text",
+    "resizebar_back",
 };
 
 /// Options whose value is not a plain bool, number, colour, enum, font or

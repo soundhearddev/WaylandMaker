@@ -206,6 +206,8 @@ pub fn floatWindow(wm: *WindowManager, win: *Window) void {
 /// still exists, otherwise opens a new column at the remembered index.
 pub fn tileWindow(wm: *WindowManager, win: *Window) void {
     if (win.mode != .floating) return;
+    // `window_layout = "classic"`: every window floats, there is no strip.
+    if (wm.cfg.window_layout == .classic) return;
     const ws = win.workspace orelse return;
     const strip = &ws.strip;
 
@@ -225,6 +227,7 @@ pub fn tileWindow(wm: *WindowManager, win: *Window) void {
     strip.active = col;
 
     win.mode = .tiled;
+    win.forced_float = false;
 }
 
 pub fn setFullscreen(wm: *WindowManager, win: *Window) void {
@@ -298,9 +301,22 @@ pub fn minimize(wm: *WindowManager, win: *Window) void {
 pub fn restore(wm: *WindowManager, win: *Window, dest: *Workspace) !void {
     if (!win.minimized or win.closed) return;
 
-    if (win.min_floating) {
+    // The layout may have changed while it was minimized (manage.syncLayout
+    // only looks at windows that are placed).
+    const classic = wm.cfg.window_layout == .classic;
+    var as_floating = win.min_floating;
+    if (classic and !as_floating) {
+        as_floating = true;
+        win.forced_float = true;
+        win.has_float_rect = false;
+    } else if (!classic and as_floating and win.forced_float) {
+        as_floating = false;
+    }
+
+    if (as_floating) {
         placeFloating(dest, win);
     } else {
+        win.forced_float = false;
         const strip = &dest.strip;
         const col = try newColumn(wm, strip, if (win.saved_column_width > 0)
             win.saved_column_width

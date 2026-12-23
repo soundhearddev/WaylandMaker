@@ -21,6 +21,7 @@ test {
     _ = @import("diag_test.zig");
     _ = @import("dump.zig");
     _ = @import("fileutil.zig");
+    _ = @import("framegeom.zig");
     _ = @import("fuzz_test.zig");
     _ = @import("gfx.zig");
     _ = @import("invariants.zig");
@@ -47,11 +48,13 @@ test {
     _ = @import("perf.zig");
     _ = @import("process.zig");
     _ = @import("plist.zig");
+    _ = @import("placement.zig");
     _ = @import("pointer_op.zig");
     _ = @import("scale.zig");
     _ = @import("session.zig");
     _ = @import("style.zig");
     _ = @import("sysmap.zig");
+    _ = @import("titlebar.zig");
     _ = @import("tmpdir.zig");
     _ = @import("svg.zig");
     _ = @import("trace.zig");

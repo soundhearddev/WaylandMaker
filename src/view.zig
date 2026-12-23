@@ -26,6 +26,7 @@ const config = model.config;
 const backend = @import("backend.zig");
 const manage = @import("manage.zig");
 const dockhost = @import("dockhost.zig");
+const titlebar_scene = @import("titlebar_scene.zig");
 
 const Server = @import("server.zig").Server;
 const LayerSurface = @import("layer.zig").LayerSurface;
@@ -43,6 +44,9 @@ const Drawn = struct {
     colors: [3]u32,
     /// The content size the borders are drawn around (`View.frameSize`).
     frame: [2]i32,
+    /// What the title bar shows besides the placement: the title, the
+    /// colours, the font and the scale of the output (a hash).
+    deco_key: u64,
 };
 
 pub const View = struct {
@@ -72,6 +76,9 @@ pub const View = struct {
     pending_serial: ?u32 = null,
     /// The entry of this window in the toplevel list for taskbars (while mapped).
     foreign: ?*wlr.ExtForeignToplevelHandleV1 = null,
+    /// Window Maker's title bar, buttons and resize bar (titlebar_scene.zig);
+    /// made when the window first gets a frame.
+    deco: ?*titlebar_scene.Deco = null,
 
     commit: wl.Listener(*wlr.Surface) = .init(onCommit),
     map: wl.Listener(void) = .init(onMap),
@@ -159,6 +166,7 @@ pub const View = struct {
             .geo_y = geo.y,
             .colors = .{ cfg.border_focused, cfg.border_unfocused, cfg.border_floating },
             .frame = view.frameSize(p),
+            .deco_key = view.decoKey(cfg, p),
         };
         if (view.last) |l| if (std.meta.eql(l, drawn)) return;
         const was_hidden = view.last == null;
@@ -208,6 +216,56 @@ pub const View = struct {
         }
 
         view.placeBorders(cfg, p, drawn.frame);
+        view.placeDeco(cfg, p, drawn.frame);
+    }
+
+    /// Everything the title bar looks like that is not in the placement.
+    fn decoKey(view: *const View, cfg: *const config.Config, p: manage.Placement) u64 {
+        if (p.top <= 0 and p.bottom <= 0) return 0;
+        var hs = std.hash.Wyhash.init(0x7469746c);
+        if (view.win) |w| if (w.title) |t| hs.update(t);
+        hs.update("\x00");
+        hs.update(cfg.font_window_title);
+        inline for (.{
+            cfg.title_focused_back,   cfg.title_focused_text,   cfg.title_pfocused_back,
+            cfg.title_pfocused_text,  cfg.title_unfocused_back, cfg.title_unfocused_text,
+            cfg.resizebar_back,       @intFromEnum(cfg.title_justify), cfg.title_clearance,
+            view.outputScale(p),
+        }) |v| hs.update(std.mem.asBytes(&v));
+        return hs.final();
+    }
+
+    /// The whole-number scale of the output the window is on (the pictures
+    /// of the title bar have the output's pixels, like the menus').
+    fn outputScale(view: *const View, p: manage.Placement) i32 {
+        const cx: f64 = @floatFromInt(p.rect.x + @divTrunc(p.rect.w, 2));
+        const cy: f64 = @floatFromInt(p.rect.y + @divTrunc(p.rect.h, 2));
+        const out = view.server.output_layout.outputAt(cx, cy) orelse
+            view.server.output_layout.outputAt(0, 0) orelse return 1;
+        return std.math.clamp(@as(i32, @intFromFloat(@ceil(out.scale))), 1, 4);
+    }
+
+    fn placeDeco(view: *View, cfg: *const config.Config, p: manage.Placement, frame: [2]i32) void {
+        if (p.top <= 0 and p.bottom <= 0) {
+            if (view.deco) |d| d.hide();
+            return;
+        }
+        const d = view.deco orelse blk: {
+            const n = titlebar_scene.Deco.create(view.server.gpa, view.tree) catch |err| {
+                log.err("title bar: {t}", .{err});
+                return;
+            };
+            view.deco = n;
+            break :blk n;
+        };
+        const title: ?[]const u8 = if (view.win) |w| w.title else null;
+        d.update(view.server.gpa, cfg, p, frame, title, view.outputScale(p));
+    }
+
+    /// Redraw the title bar as it is (a button was pressed or let go).
+    pub fn refreshDeco(view: *View) void {
+        const l = view.last orelse return;
+        view.placeDeco(&view.server.wm.cfg, l.p, l.frame);
     }
 
     /// The borders belong to the picture, not to the wish: a window that was
@@ -231,6 +289,7 @@ pub const View = struct {
         if (std.meta.eql(frame, last.frame)) return;
         last.frame = frame;
         view.placeBorders(&view.server.wm.cfg, last.p, frame);
+        view.placeDeco(&view.server.wm.cfg, last.p, frame);
     }
 
     fn layerIndex(mode: types.Mode) usize {
@@ -250,12 +309,16 @@ pub const View = struct {
         const color = manage.rgba(manage.borderRgb(p.border, cfg));
         const w = frame[0];
         const h = frame[1];
+        // The border goes around the whole Window Maker frame: the title bar
+        // above the content and the resize bar below it.
+        const top = p.top;
+        const bot = p.bottom;
         // top, bottom, left, right
         const boxes = [4]Rect{
-            .{ .x = -bw, .y = -bw, .w = w + 2 * bw, .h = bw },
-            .{ .x = -bw, .y = h, .w = w + 2 * bw, .h = bw },
-            .{ .x = -bw, .y = 0, .w = bw, .h = h },
-            .{ .x = w, .y = 0, .w = bw, .h = h },
+            .{ .x = -bw, .y = -top - bw, .w = w + 2 * bw, .h = bw },
+            .{ .x = -bw, .y = h + bot, .w = w + 2 * bw, .h = bw },
+            .{ .x = -bw, .y = -top, .w = bw, .h = h + top + bot },
+            .{ .x = w, .y = -top, .w = bw, .h = h + top + bot },
         };
         for (view.borders, boxes) |b, box| {
             const r = (if (p.clip) |c| intersect(box, c) else box) orelse {
@@ -395,6 +458,8 @@ pub const View = struct {
         view.set_app_id.link.remove();
         view.set_parent.link.remove();
 
+        view.server.cursor.forgetView(view);
+        if (view.deco) |d| d.destroy(view.server.gpa);
         view.tree.node.destroy();
         view.server.gpa.destroy(view);
     }
@@ -447,6 +512,8 @@ pub const View = struct {
         const toplevel = view.toplevel orelse return;
         manage.setString(view.server.wm, &win.title, if (toplevel.title) |s| std.mem.span(s) else null);
         view.foreignUpdate();
+        // The title bar shows it: draw again (the placement does not change).
+        view.server.scheduleManage();
     }
 
     fn onSetAppId(listener: *wl.Listener(void)) void {

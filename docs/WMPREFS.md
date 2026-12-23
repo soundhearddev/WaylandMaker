@@ -22,7 +22,7 @@ Pages that exist, with the `config.lua` keys they edit:
 | Section | Keys |
 |---|---|
 | Window Focus | `focus_follows_mouse`, `center_focused_column` |
-| Window Handling | `new_window`, `gap`, `outer_gap`, `min_window_size` |
+| Window Handling | `new_window`, `gap`, `outer_gap`, `min_window_size` (`window_layout`, `window_placement`, `titlebar` and the other title bar options are `config.lua` only so far, see TODO.md) |
 | Workspace | `workspace_count`, `workspace_names`, `default_column_width`, `width_step`, `width_presets` |
 | Appearance | `border_width`, `border_focused`, `border_unfocused`, `border_floating`, `theme` |
 | Mouse | `mouse_mod` (any combination), `drag_threshold`, `floating_size` |

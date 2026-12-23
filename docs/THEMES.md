@@ -59,5 +59,6 @@ look. `wmaker-wl --check` reports problems with the line number.
 
 ## Not yet
 
-Menus and title bars are not ported to the wlroots build (see `TODO wlroots.md`). When they are, their colours
+The colours of the title bar (`title_*`, `resizebar_back`) and `font_window_title` are plain options that a theme file
+can set; menus are not themed yet (see `TODO wlroots.md`). When they are, their colours
 join `style.Palette`; `font_menu_title` and `font_menu` are already applied to `gfx.fonts` for them.

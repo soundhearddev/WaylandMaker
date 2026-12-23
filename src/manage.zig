@@ -28,6 +28,7 @@ const workspace = model.workspace;
 const action = model.action;
 const boot = @import("boot.zig");
 const pointer_op = @import("pointer_op.zig");
+const titlebar = @import("titlebar.zig");
 const outputs = @import("outputs.zig");
 const dockhost = @import("dockhost.zig");
 const diag = @import("diag.zig");
@@ -55,18 +56,31 @@ pub const Configure = struct {
     fullscreen: ?bool = null,
 };
 
+/// Which colours the title bar of a window has (Window Maker's F/P/U).
+pub const TitleState = enum {
+    focused,
+    /// The window whose dialog (a window with it as parent) has the focus.
+    pfocused,
+    unfocused,
+};
+
 /// Where and how a window is drawn.
 pub const Placement = struct {
     visible: bool,
-    /// Content rectangle (borders excluded) in layout coordinates.
+    /// Content rectangle (borders and the window frame excluded) in layout coordinates.
     rect: types.Rect = .{},
+    /// Window Maker's frame: the title bar above `rect` and the resize bar
+    /// below it (0: none). The border surrounds all of it.
+    top: i32 = 0,
+    bottom: i32 = 0,
+    title_state: TitleState = .unfocused,
     border: types.BorderKind = .none,
     border_width: i32 = 0,
     mode: types.Mode = .tiled,
     /// The window holds the keyboard focus: it goes on top of its layer.
     raise: bool = false,
-    /// The part of the frame (content plus border) to show, relative to the
-    /// content's top-left corner. Null: all of it. Set while a window opens
+    /// The part of the frame (content, title bar, resize bar and border) to
+    /// show, relative to the content's top-left corner. Null: all of it. Set while a window opens
     /// and while a column is scrolled under the Dock.
     clip: ?types.Rect = null,
     /// Its column fills the work area (told to the client as `maximized`).
@@ -175,6 +189,9 @@ pub fn initialSize(wm: *WindowManager, app_id: ?[]const u8, has_parent: bool, hi
     if (has_parent) return null;
     if (hints.min_w > 0 and hints.min_w == hints.max_w and hints.min_h > 0 and hints.min_h == hints.max_h) return null;
 
+    // Every window floats in the classic layout: the client picks its size.
+    if (cfg.window_layout == .classic) return null;
+
     const out = types.workingOutput(wm) orelse return null;
     const attrs = wm.attrs.lookup(app_id);
     if (attrs.floating orelse false) return null;
@@ -190,7 +207,7 @@ pub fn initialSize(wm: *WindowManager, app_id: ?[]const u8, has_parent: bool, hi
     // The same arithmetic as `layout.compute` (one window: the whole column)
     // and `Window.clampSize`.
     var w: i32 = @max(1, outer_w - 2 * bw);
-    var h: i32 = @max(1, col_h - 2 * bw);
+    var h: i32 = @max(1, col_h - 2 * bw - titlebar.topFor(cfg, attrs));
     w = @max(w, @max(cfg.min_window_size, hints.min_w));
     h = @max(h, @max(cfg.min_window_size, hints.min_h));
     if (hints.max_w > 0) w = @min(w, @max(hints.max_w, hints.min_w));
@@ -366,6 +383,10 @@ pub fn run(wm: *WindowManager, sink: Sink, now_ms: u64) void {
         wm.reload_pending = false;
         reload(wm);
     }
+
+    // 3c. `window_layout` may have changed (a reload, or the first pass):
+    //     the windows move between the strip and the floating layer.
+    syncLayout(wm);
 
     // 4. Client-requested fullscreen.
     if (wm.pending_fullscreen) |pf| {
@@ -582,6 +603,58 @@ fn wantsFloating(win: *const Window) bool {
     return false;
 }
 
+/// Does a rule or a hint float this window whatever the layout (Floating,
+/// Omnipresent, KeepOnTop, a dialog, a fixed size)?
+fn floatsByRule(win: *const Window, attrs: anytype) bool {
+    return attrs.floating orelse
+        (wantsFloating(win) or attrs.is("omnipresent") or attrs.is("keep_on_top"));
+}
+
+/// `window_layout` changed (a reload; the first pass after start): move the
+/// windows between the strip and the floating layer. A window the classic
+/// layout floated (`forced_float`) goes back into the strip; one that floated
+/// for another reason stays where it is.
+fn syncLayout(wm: *WindowManager) void {
+    const want = wm.cfg.window_layout;
+    if (wm.layout_applied == want) return;
+    wm.layout_applied = want;
+
+    var it = wm.windows.first();
+    while (it) |win| : (it = types.nextWindow(win, wm)) {
+        if (win.closed or win.new or win.workspace == null or win.role != .normal) continue;
+        const ws = win.workspace.?;
+        const was_full = win.mode == .fullscreen;
+        switch (want) {
+            .classic => {
+                if (!was_full and win.mode != .tiled) continue;
+                if (was_full and win.restore != .tiled) continue;
+                if (was_full) workspace.leaveFullscreen(win);
+                if (win.mode == .tiled) {
+                    workspace.floatWindow(wm, win);
+                    win.forced_float = !floatsByRule(win, win.attrs);
+                    // A window that was never on screen (another workspace
+                    // before its first pass) has no place to keep.
+                    if (win.target.w <= 0) win.has_float_rect = false;
+                    if (win.forced_float and ws != ws.output.ws()) win.has_float_rect = false;
+                }
+                if (was_full) workspace.setFullscreen(wm, win);
+            },
+            .scrolling => {
+                if (!win.forced_float) continue;
+                if (floatsByRule(win, win.attrs)) {
+                    win.forced_float = false;
+                    continue;
+                }
+                if (was_full and win.restore != .floating) continue;
+                if (!was_full and win.mode != .floating) continue;
+                if (was_full) workspace.leaveFullscreen(win);
+                workspace.tileWindow(wm, win);
+                if (was_full) workspace.setFullscreen(wm, win);
+            },
+        }
+    }
+}
+
 /// `maximize_keep_focus` applies: the focused tiled window of `ws` sits in a
 /// maximized column.
 fn holdsFocus(wm: *WindowManager, ws: *types.Workspace) bool {
@@ -621,8 +694,11 @@ pub fn placeNew(wm: *WindowManager) void {
         const hold = holdsFocus(wm, ws);
         const prev_col = ws.strip.active;
         const prev_win: ?*Window = if (prev_col) |c| c.focused else null;
-        const floating = attrs.floating orelse
-            (wantsFloating(win) or attrs.is("omnipresent") or attrs.is("keep_on_top"));
+        const by_rule = floatsByRule(win, attrs);
+        // The classic layout floats everything; the strip is what `scrolling` is.
+        const classic = wm.cfg.window_layout == .classic;
+        const floating = by_rule or classic;
+        win.forced_float = classic and !by_rule;
 
         if (floating) {
             workspace.placeFloating(ws, win);
@@ -866,6 +942,8 @@ fn applyRender(wm: *WindowManager, sink: Sink, win: *Window, focused: bool) void
     win.visible = true;
 
     const bw = win.borderWidth(cfg);
+    const top = titlebar.top(cfg, win);
+    const bottom = titlebar.bottom(cfg, win);
 
     if (win.mode == .fullscreen) {
         // Fullscreen covers its output and has no border, and does not travel.
@@ -900,17 +978,33 @@ fn applyRender(wm: *WindowManager, sink: Sink, win: *Window, focused: bool) void
     // (next to the Dock), not under the Dock. Floating windows are not clipped.
     const work: ?types.Rect = if (win.mode == .tiled) win.workspace.?.output.workArea() else null;
 
+    // The clip is measured around the whole frame, then given relative to the
+    // content's corner (the title bar lies above it).
+    const frame: types.Rect = .{ .x = rect.x, .y = rect.y - top, .w = rect.w, .h = rect.h + top + bottom };
+    var clip = motion.visibleBox(frame, bw, work, vis.reveal);
+    if (clip) |*c| c.y -= top;
+
+    const focus_win: ?*Window = if (wm.seats.first()) |s| s.focused else null;
+    const title_state: TitleState = if (focused)
+        .focused
+    else if (focus_win) |f| (if (f.parent != null and f.parent.? == win.obj) .pfocused else .unfocused)
+    else
+        .unfocused;
+
     win.sent_x = rect.x;
     win.sent_y = rect.y;
     win.sent_border = shown;
     sink.place(win, .{
         .visible = true,
         .rect = rect,
+        .top = top,
+        .bottom = bottom,
+        .title_state = title_state,
         .border = shown,
         .border_width = bw,
         .mode = win.mode,
         .raise = focused,
-        .clip = motion.visibleBox(rect, bw, work, vis.reveal),
+        .clip = clip,
         .maximized = if (win.column) |c| c.isMaximized() else false,
     });
 }
@@ -972,7 +1066,9 @@ fn frameOf(wm: *WindowManager, win: *const Window) types.Rect {
         if (win.workspace) |ws| return ws.output.rect;
     }
     const bw = win.borderWidth(&wm.cfg);
-    return .{ .x = win.shown_x - bw, .y = win.shown_y - bw, .w = win.target.w + 2 * bw, .h = win.target.h + 2 * bw };
+    const top = titlebar.top(&wm.cfg, win);
+    const bottom = titlebar.bottom(&wm.cfg, win);
+    return .{ .x = win.shown_x - bw, .y = win.shown_y - bw - top, .w = win.target.w + 2 * bw, .h = win.target.h + 2 * bw + top + bottom };
 }
 
 /// Start the outline from `from` to `to`. The clock time at which it ends,
@@ -1467,6 +1563,116 @@ test "a dialog floats, and a client's fullscreen request covers the output" {
     f.pass();
     try testing.expectEqual(types.Mode.tiled, base.mode);
     try testing.expectEqual(@as(?bool, false), f.rec.lastConfigure(base).?.fullscreen);
+}
+
+test "window_layout classic: every window floats, a switch back tiles the ones it floated" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+
+    const a = try f.open("a");
+    f.pass();
+    const b = try f.open("b");
+    f.pass();
+    try testing.expectEqual(types.Mode.floating, a.mode);
+    try testing.expectEqual(types.Mode.floating, b.mode);
+    try testing.expect(a.forced_float and b.forced_float);
+    try testing.expectEqual(types.BorderKind.floating, f.rec.lastPlace(b).?.border);
+    // Nothing tiles in the classic layout.
+    f.press(.toggle_floating);
+    f.pass();
+    try testing.expectEqual(types.Mode.floating, b.mode);
+
+    // Back to the strip.
+    f.wm.cfg.window_layout = .scrolling;
+    f.pass();
+    try testing.expectEqual(types.Mode.tiled, a.mode);
+    try testing.expectEqual(types.Mode.tiled, b.mode);
+    try testing.expect(!a.forced_float and !b.forced_float);
+
+    // A window the user floated stays floating through a round trip.
+    f.press(.toggle_floating);
+    f.pass();
+    try testing.expectEqual(types.Mode.floating, b.mode);
+    f.wm.cfg.window_layout = .classic;
+    f.pass();
+    try testing.expectEqual(types.Mode.floating, a.mode);
+    try testing.expect(a.forced_float and !b.forced_float);
+    f.wm.cfg.window_layout = .scrolling;
+    f.pass();
+    try testing.expectEqual(types.Mode.tiled, a.mode);
+    try testing.expectEqual(types.Mode.floating, b.mode);
+}
+
+test "window_layout classic: initialSize leaves the size to the client" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try testing.expect(initialSize(&f.wm, "foot", false, .{}) != null);
+    f.wm.cfg.window_layout = .classic;
+    try testing.expect(initialSize(&f.wm, "foot", false, .{}) == null);
+}
+
+test "window_placement cascade: each new window lies lower and to the right of the one before" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+    f.wm.cfg.window_placement = .cascade;
+
+    const a = try f.open("a");
+    f.pass();
+    const b = try f.open("b");
+    f.pass();
+    const c = try f.open("c");
+    f.pass();
+    const dx = b.float_rect.x - a.float_rect.x;
+    try testing.expect(dx > 0);
+    try testing.expectEqual(dx, b.float_rect.y - a.float_rect.y);
+    try testing.expectEqual(dx, c.float_rect.x - b.float_rect.x);
+}
+
+test "titlebar: the strip leaves room above the client area, the placement says how much" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    const a = try f.open("a");
+    f.pass();
+    const plain = f.rec.lastPlace(a).?;
+    try testing.expectEqual(@as(i32, 0), plain.top);
+
+    f.wm.cfg.titlebar = true;
+    f.pass();
+    const framed = f.rec.lastPlace(a).?;
+    try testing.expect(framed.top > 0);
+    try testing.expectEqual(@as(i32, 0), framed.bottom); // tiled: no resize bar
+    // The same slot: the client area gives up what the title bar takes.
+    try testing.expectEqual(plain.rect.h - framed.top, framed.rect.h);
+    try testing.expect(framed.rect.y - framed.top >= f.wm.cfg.border_width);
+    try testing.expectEqual(TitleState.focused, framed.title_state);
+}
+
+test "titlebar: a floating window also gets the resize bar, NoTitlebar-less windows only" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.titlebar = true;
+    f.wm.cfg.window_layout = .classic;
+
+    const a = try f.open("a");
+    f.pass();
+    const p = f.rec.lastPlace(a).?;
+    try testing.expect(p.top > 0);
+    try testing.expectEqual(@as(i32, 8), p.bottom);
+    // The whole frame (title bar, content, resize bar) is on the output.
+    try testing.expect(p.rect.y - p.top >= 0);
+    try testing.expect(p.rect.bottom() + p.bottom <= 1080);
+
+    f.wm.cfg.resizebar = false;
+    f.pass();
+    try testing.expectEqual(@as(i32, 0), f.rec.lastPlace(a).?.bottom);
 }
 
 test "the exit command ends the loop" {
