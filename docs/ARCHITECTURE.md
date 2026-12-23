@@ -40,6 +40,10 @@ display. **Compositor** files talk to wlroots.
 | `output.zig` | one monitor: wlroots output, scene output, output layout, its model `Output`; reports it to the model and carries out a rule's mode, scale, place and on/off (`Monitor.applyRule`) | compositor |
 | `protocols.zig` | protocol globals that need little more than creating: fractional scale, presentation, idle, xdg-activation, xdg-foreign, data-control, capture, security-context and its global filter | compositor |
 | `lock.zig` | screen locker (ext-session-lock): cover, lock surfaces, the lock holds when the locker dies | compositor |
+| `titlebar.zig`, `framegeom.zig` | Window Maker's window frame: sizes, parts, hit test, bevel colours, button bitmaps (`framegeom.zig` has only std and its own tests) | model |
+| `placement.zig`, `maxgeom.zig` | Window Maker's placement of new floating windows and its "other maximization" boxes (std only, own tests) | model |
+| `winmenu.zig` | the window menu of a title bar (rows, ids, what a row asks for) | model |
+| `titlebar_scene.zig` | draws the title bar, buttons and resize bar into scene buffers, finds the part under the pointer | compositor |
 | `menu_model.zig` | the open menu: levels, geometry, hover, keys, what a click asks for (`Effect`); window list and workspace levels | model |
 | `dock_menu.zig` | the menus of the Dock's tiles (Dock, Clip, Drawer, tile): what is offered and what each entry does to the model | model |
 | `fsmenu.zig` | `OPEN_MENU`: a menu from a file, a directory or a command | model |

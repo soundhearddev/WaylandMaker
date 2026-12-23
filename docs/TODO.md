@@ -16,7 +16,6 @@
         Select, Attributes..., Launch, Kill, Keep on top / at bottom (needs layers).
   - [ ] Snap to the screen edge (`SnapToTopMaximizesFullscreen`, `DragMaximizedWindow`), half-maximized windows moving
         between screens, `AlternativeHalfMaximized`, "Central" and "Tiled" (MAXIMUS) of "Other maximization".
-  - [ ] `NoCloseButton` / `NoMiniaturizeButton` attributes (`titlebar.parts` has `want_left` / `want_right` for it).
   - [ ] Title bar styles `old` and `next` (`TitleBarStyle`), gradient / pixmap textures, themes for the title colours,
         title bar for DockApps never (as in Window Maker).
   - [ ] `window_placement = "manual"` (click the place).

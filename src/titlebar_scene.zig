@@ -101,7 +101,7 @@ pub const Deco = struct {
         const cols = colorsFor(cfg, st);
 
         if (th > 0) {
-            d.parts = titlebar.parts(w, th, true, true);
+            d.parts = titlebar.parts(w, th, p.left_button, p.right_button);
             const pt = d.parts;
 
             // title
@@ -313,18 +313,24 @@ fn paintTitle(cv: *gfx.Canvas, w: i32, h: i32, cfg: *const config.Config, text: 
     var m = gfx.measureText(buf[0..n :0], cfg.font_window_title);
 
     if (m.w > avail) {
-        while (n > 0) {
-            n -= 1;
-            while (n > 0 and (buf[n] & 0xc0) == 0x80) n -= 1;
-            @memcpy(buf[n .. n + 3], "...");
-            buf[n + 3] = 0;
-            m = gfx.measureText(buf[0 .. n + 3 :0], cfg.font_window_title);
-            if (m.w <= avail) {
-                n += 3;
-                break;
-            }
+        // The longest prefix (cut between characters) that fits with "..."
+        // after it, by bisection: a measurement costs a Pango layout.
+        var tmp: [520:0]u8 = undefined;
+        var lo: usize = 0; // fits (or nothing does: just "...")
+        var hi: usize = n;
+        while (lo < hi) {
+            var mid = lo + (hi - lo + 1) / 2;
+            while (mid > lo and (buf[mid] & 0xc0) == 0x80) mid -= 1;
+            if (mid == lo) break;
+            @memcpy(tmp[0..mid], buf[0..mid]);
+            @memcpy(tmp[mid .. mid + 3], "...");
+            tmp[mid + 3] = 0;
+            if (gfx.measureText(tmp[0 .. mid + 3 :0], cfg.font_window_title).w <= avail) lo = mid else hi = mid - 1;
         }
-        if (n == 0) return;
+        @memcpy(buf[lo .. lo + 3], "...");
+        buf[lo + 3] = 0;
+        n = lo + 3;
+        m = gfx.measureText(buf[0..n :0], cfg.font_window_title);
     }
 
     const x: i32 = switch (cfg.title_justify) {

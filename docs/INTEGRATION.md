@@ -62,8 +62,8 @@ Only some attributes have an effect. The others are parsed and ignored.
 | `Unfocusable` | never takes keyboard focus |
 | `Floating` | wmaker-wl's own addition: `Yes` floats the window, `No` tiles it |
 
-`NoTitlebar` and `NoResizebar` take the title bar and the resize bar off one application (they only matter with
-`titlebar = true`). `NoCloseButton` and `NoMiniaturizeButton` have no effect yet, and neither have the application
+`NoTitlebar`, `NoResizebar`, `NoCloseButton`, `NoMiniaturizeButton` and `NoMiniaturizable` take the title bar, the
+resize bar and the buttons off one application (they only matter with `titlebar = true`). The application
 icon attributes (`Icon`, `NoAppIcon`, ...), because Dock tiles are not made from arbitrary windows.
 
 ## What the compositor serves
@@ -91,7 +91,7 @@ Some Window Maker ideas do not carry over:
 
 ## Not done
 
-- **Title bars**: done (`titlebar`, see [TITLEBAR.md](TITLEBAR.md)). Missing: the window menu, shading, `NoCloseButton`, `NoMiniaturizeButton`.
+- **Title bars**: done (`titlebar`, see [TITLEBAR.md](TITLEBAR.md)). The window menu, shading and the button attributes work too.
 - **Themes** for menus and title bars (Dock, Clip, borders and fonts are themed, see [THEMES.md](THEMES.md)), and Window Maker's `~/GNUstep/Defaults/WindowMaker` keys
   (`FTitleBack`, `UTitleBack`, `MenuTitleBack`, ...). What exists now are `theme("NAME")` files that set
   colours, border width and gaps.

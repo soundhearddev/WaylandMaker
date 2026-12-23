@@ -75,6 +75,8 @@ pub const Cursor = struct {
     op_button: u32 = 0,
     /// A press on a button of a title bar, until the button is let go.
     deco_press: ?DecoPress = null,
+    /// Which resize image the frame put on the pointer (so it is set once).
+    deco_cursor: titlebar.Part = .none,
     /// The last press on a title bar (a second one soon after is a double click).
     last_title_click: struct { win: ?*types.Window = null, ms: u32 = 0, x: f64 = 0, y: f64 = 0 } = .{},
 
@@ -252,6 +254,7 @@ pub const Cursor = struct {
     pub fn clientSetsCursor(c: *Cursor, event: *wlr.Seat.event.RequestSetCursor) void {
         if (event.seat_client != c.server.seat.pointer_state.focused_client) return;
         c.image_default = false;
+        c.deco_cursor = .none;
         c.wlr_cursor.setSurface(event.surface, event.hotspot_x, event.hotspot_y);
     }
 
@@ -261,6 +264,7 @@ pub const Cursor = struct {
         if (event.device_type != .pointer) return;
         if (event.seat_client != c.server.seat.pointer_state.focused_client) return;
         c.image_default = false;
+        c.deco_cursor = .none;
         c.wlr_cursor.setXcursor(c.xcursor, wlr.CursorShapeManagerV1.shapeName(event.shape));
     }
 
@@ -292,6 +296,9 @@ pub const Cursor = struct {
         // grabs it. Look `grab_margin` pixels away in every direction.
         const m: f64 = @floatFromInt(c.server.wm.cfg.grab_margin);
         if (m <= 0 or c.server.lock.locked) return null;
+        // Cheap first: is any window's frame within the margin at all? (Most
+        // pointer motion is far from every bar; the probes below are scene lookups.)
+        if (!c.nearAFrame(lx, ly, @intFromFloat(m))) return null;
         if (c.hitAt(lx, ly) != null) return null;
         const probes = [_][2]f64{
             .{ 0, m },  .{ 0, -m }, .{ -m, 0 }, .{ m, 0 },
@@ -300,6 +307,20 @@ pub const Cursor = struct {
         };
         for (probes) |pr| if (c.decoExact(lx + pr[0], ly + pr[1])) |d| return d;
         return null;
+    }
+
+    /// Does the point lie within `m` pixels of the frame of some window?
+    fn nearAFrame(c: *Cursor, lx: f64, ly: f64, m: i32) bool {
+        const wm = c.server.wm;
+        const x: i32 = @intFromFloat(@floor(lx));
+        const y: i32 = @intFromFloat(@floor(ly));
+        var it = wm.windows.first();
+        while (it) |w| : (it = types.nextWindow(w, wm)) {
+            if (w.closed or w.workspace == null or w.role != .normal) continue;
+            const f = manage.frameOf(wm, w);
+            if (x >= f.x - m and x < f.x + f.w + m and y >= f.y - m and y < f.y + f.h + m) return true;
+        }
+        return false;
     }
 
     fn decoExact(c: *Cursor, lx: f64, ly: f64) ?DecoHit {
@@ -336,11 +357,15 @@ pub const Cursor = struct {
             else => null,
         };
         if (name) |n| {
-            c.wlr_cursor.setXcursor(c.xcursor, n);
-            c.image_default = false;
+            if (c.image_default or c.deco_cursor != d.part) {
+                c.wlr_cursor.setXcursor(c.xcursor, n);
+                c.image_default = false;
+                c.deco_cursor = d.part;
+            }
         } else if (!c.image_default) {
             c.wlr_cursor.setXcursor(c.xcursor, "default");
             c.image_default = true;
+            c.deco_cursor = .none;
         }
         server.seat.pointerNotifyClearFocus();
         c.deactivate();

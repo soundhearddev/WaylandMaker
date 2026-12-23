@@ -76,6 +76,9 @@ pub const Placement = struct {
     title_state: TitleState = .unfocused,
     /// Rolled up: only the title bar shows, the client is hidden.
     shaded: bool = false,
+    /// NoMiniaturizeButton / NoCloseButton in WMWindowAttributes.
+    left_button: bool = true,
+    right_button: bool = true,
     border: types.BorderKind = .none,
     border_width: i32 = 0,
     mode: types.Mode = .tiled,
@@ -1004,6 +1007,8 @@ fn applyRender(wm: *WindowManager, sink: Sink, win: *Window, focused: bool) void
         .bottom = bottom,
         .title_state = title_state,
         .shaded = shaded,
+        .left_button = !(win.attrs.is("no_miniaturize_button") or win.attrs.is("no_miniaturizable")),
+        .right_button = !win.attrs.is("no_close_button"),
         .border = shown,
         .border_width = bw,
         .mode = win.mode,
@@ -1065,7 +1070,7 @@ fn miniTarget(wm: *WindowManager, win: *const Window) ?types.Rect {
 }
 
 /// Where the window is on screen with its border, as of this pass.
-fn frameOf(wm: *WindowManager, win: *const Window) types.Rect {
+pub fn frameOf(wm: *WindowManager, win: *const Window) types.Rect {
     if (win.mode == .fullscreen) {
         if (win.workspace) |ws| return ws.output.rect;
     }

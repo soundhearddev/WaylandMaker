@@ -64,5 +64,7 @@ DockApps have no frame.
 Not in the window menu: Resize/Move, Select, Attributes..., Launch, Kill, Keep on top / Keep at bottom (there is no
 such layer yet).
 
-Not done: `NoCloseButton` / `NoMiniaturizeButton`, the `old` and `next` styles, gradient textures, `manual`
+`NoTitlebar`, `NoResizebar`, `NoCloseButton`, `NoMiniaturizeButton` (and `NoMiniaturizable`) work.
+
+Not done: the `old` and `next` styles, gradient textures, `manual`
 placement, snapping to the screen edge, a wlprefs page (see [TODO.md](TODO.md)).

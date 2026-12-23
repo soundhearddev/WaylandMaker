@@ -293,7 +293,6 @@ mini_dock = true                 -- every minimized window gets a tile in the Do
 bind("Super+Return", "spawn_terminal")
 bind("Super+a", "spawn_launcher")
 bind("Super+b", "spawn_browser")
-bind("Super+p", [[shell mkdir -p ~/Pictures && grim -g "$(slurp)" ~/Pictures/shot-$(date +%s).png]])   -- needs screencopy support
 
 -- A list of all key bindings in a terminal (the same as `wmaker-wl --binds | less`).
 -- It uses $TERMINAL if that is set (any terminal that takes `-e`), else alacritty.
@@ -325,7 +324,6 @@ bind("Super+Shift+e", "exit")
 bind("Super+Shift+r", "reload_config")   -- re-read config.lua (same as pkill -HUP wmaker-wl)
 bind("Menu", "menu_root")                      -- the root menu at the pointer (right click on the desktop)
 -- bind("Super+Ctrl+l", "blank_screen")  -- switch the screens off now (input wakes them; see blank_after)
--- bind("Super+Ctrl+r", "rdp_toggle")    -- start / stop the RDP service (see rdp, docs/RDP.md)
 bind("Super+Menu", "menu_windows")              -- the window list (middle click on the desktop)
 bind("Super+t", "toggle_floating")
 bind("Super+f", "toggle_fullscreen")
@@ -432,17 +430,15 @@ bind("Super+Shift+Page_Up", "move_to_workspace_prev")
 -- bind("Super+Ctrl+l", "focus_column_or_output_right")
 -- bind("Super+Ctrl+r", "set_column_width 50%")
 
--- A loop instead of eight lines, if you want more workspaces:
+-- or:
 -- workspace_count = 9
 -- for i = 5, 9 do
 --     bind("Super+" .. i, "workspace " .. i)
 --     bind("Super+Shift+" .. i, "move_to_workspace " .. i)
 -- end
 
--- ---- more Lua ------------------------------------------------------------------
--- Own variables are fine. Any name that is not an option is yours (an option
--- that is misspelt, like `gapp`, is reported with a suggestion):
---
+-- Own variables are fine. Any name that is not an option is yours
+-- 
 --     local accent = "#d8a657"        -- `local` is the tidy way
 --     my_term = "foot"                -- a global works as well
 --     border_focused = accent
