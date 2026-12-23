@@ -19,6 +19,8 @@ const workspace = @import("workspace.zig");
 const proc = @import("process.zig");
 const backend = @import("backend.zig");
 const monitors = @import("monitors.zig");
+const titlebar = @import("titlebar.zig");
+const maxgeom = @import("maxgeom.zig");
 
 const Command = types.Command;
 const WindowManager = types.WindowManager;
@@ -311,6 +313,18 @@ pub fn run(wm: *WindowManager, cmd: Command) void {
             workspace.toggleMaximized(wm, col);
             wm.follow_request = true;
         },
+        .maximize_window => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .full }),
+        .maximize_vertical => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .vertical }),
+        .maximize_horizontal => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .horizontal }),
+        .maximize_left_half => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .left_half }),
+        .maximize_right_half => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .right_half }),
+        .maximize_top_half => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .top_half }),
+        .maximize_bottom_half => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .bottom_half }),
+        .maximize_top_left => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .top_left }),
+        .maximize_top_right => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .top_right }),
+        .maximize_bottom_left => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .bottom_left }),
+        .maximize_bottom_right => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .bottom_right }),
+        .shade_window => if (focusedWindow(wm)) |w| windowOp(wm, w, .shade),
 
         // ---- focus ------------------------------------------------------------
         .focus_left => focusColumn(wm, strip, types.prevCol),
@@ -583,6 +597,138 @@ pub fn toggleFloating(wm: *WindowManager, w: *Window) void {
     workspace.activate(w);
     wm.focus_request = w;
     wm.follow_request = true;
+}
+
+// ----------------------------------------------------------------------------
+// What the window menu (and a few commands) do to one window
+// ----------------------------------------------------------------------------
+
+/// Something done to one given window, not to the focused one: the entries of
+/// Window Maker's window menu.
+pub const WindowOp = union(enum) {
+    /// Window Maker's Maximize (`.full`) and "Other maximization".
+    maximize: types.MaxKind,
+    minimize,
+    /// Window Maker's Hide: every window of the application.
+    hide,
+    shade,
+    omnipresent,
+    move_to_workspace: u32,
+};
+
+/// Is `w` still a window of the manager (a menu may outlive its window)?
+pub fn windowAlive(wm: *WindowManager, w: *const Window) bool {
+    var it = wm.windows.first();
+    while (it) |x| : (it = types.nextWindow(x, wm)) {
+        if (x == w) return !x.closed;
+    }
+    return false;
+}
+
+/// Do `op` to `w` now. The caller asks for a manage pass.
+pub fn windowOp(wm: *WindowManager, w: *Window, op: WindowOp) void {
+    switch (op) {
+        .maximize => |kind| maximizeWindow(wm, w, kind),
+        .minimize => if (w.workspace != null) {
+            workspace.minimize(wm, w);
+            wm.follow_request = true;
+        },
+        .hide => {
+            hideMatching(wm, w, .same_app);
+            wm.follow_request = true;
+        },
+        .shade => toggleShade(wm, w),
+        .omnipresent => if (w.mode == .floating) {
+            w.sticky = !w.sticky;
+        },
+        .move_to_workspace => |i| sendWindowToWorkspace(wm, w, i),
+    }
+    backend.manageDirty(wm.obj);
+}
+
+/// Window Maker's wMaximizeWindow for a floating window; for a tiled one only
+/// `.full` means something (its column fills the work area).
+fn maximizeWindow(wm: *WindowManager, w: *Window, kind: types.MaxKind) void {
+    switch (w.mode) {
+        .fullscreen => return,
+        .tiled => {
+            if (kind != .full) return;
+            const col = w.column orelse return;
+            workspace.toggleMaximized(wm, col);
+            wm.follow_request = true;
+            return;
+        },
+        .floating => {},
+    }
+    const ws = w.workspace orelse return;
+    const out = ws.output;
+    const cfg = &wm.cfg;
+
+    // The same kind again: back to what it was.
+    if (w.max_kind) |cur| if (cur == kind) {
+        w.float_rect = w.max_restore;
+        w.has_float_rect = true;
+        w.max_kind = null;
+        return;
+    };
+    if (w.max_kind == null) {
+        w.max_restore = if (w.has_float_rect) w.float_rect else .{
+            .x = w.target.x - out.rect.x,
+            .y = w.target.y - out.rect.y,
+            .w = w.target.w,
+            .h = w.target.h,
+        };
+    }
+
+    const bw = w.borderWidth(cfg);
+    const th = titlebar.top(cfg, w);
+    const rb = titlebar.bottom(cfg, w);
+    const cur_rect = if (w.has_float_rect) w.float_rect else w.max_restore;
+    const work = out.workArea();
+    const area: maxgeom.Box = .{ .x = work.x - out.rect.x, .y = work.y - out.rect.y, .w = work.w, .h = work.h };
+    const cur: maxgeom.Box = .{
+        .x = cur_rect.x - bw,
+        .y = cur_rect.y - th - bw,
+        .w = cur_rect.w + 2 * bw,
+        .h = cur_rect.h + th + rb + 2 * bw,
+    };
+    const f = maxgeom.frame(kind, area, cur);
+    w.float_rect = .{
+        .x = f.x + bw,
+        .y = f.y + bw + th,
+        .w = @max(1, f.w - 2 * bw),
+        .h = @max(1, f.h - 2 * bw - th - rb),
+    };
+    w.has_float_rect = true;
+    w.max_kind = kind;
+    w.shaded = false;
+}
+
+/// Window Maker's Shade: only a floating window that has a title bar to stay behind.
+fn toggleShade(wm: *WindowManager, w: *Window) void {
+    if (w.mode != .floating) return;
+    if (!w.shaded and titlebar.top(&wm.cfg, w) <= 0) return;
+    w.shaded = !w.shaded;
+}
+
+/// `sendToWorkspace` for a given window (the window menu's "Move To").
+fn sendWindowToWorkspace(wm: *WindowManager, w: *Window, index: u32) void {
+    const cur = w.workspace orelse return;
+    const out = cur.output;
+    if (index >= out.workspace_count) _ = workspace.setWorkspaceCount(wm, out, index + 1);
+    if (index >= out.workspace_count) return;
+    const dest = &out.workspaces[index];
+    if (dest == cur) return;
+    w.home = .{};
+    const was_active = out.ws() == cur;
+    workspace.moveToWorkspace(wm, w, dest) catch |err| {
+        log.err("move to workspace failed: {t}", .{err});
+        return;
+    };
+    if (was_active) {
+        wm.focus_request = workspace.defaultFocus(out.ws());
+        wm.follow_request = true;
+    }
 }
 
 fn focusWindow(wm: *WindowManager, w: *Window) void {

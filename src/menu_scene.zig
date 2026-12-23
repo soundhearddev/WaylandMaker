@@ -30,6 +30,8 @@ const proc = model.proc;
 const types = model.types;
 
 const gfx = @import("gfx.zig");
+const winmenu = @import("winmenu.zig");
+const backend = @import("backend.zig");
 const menu_model = @import("menu_model.zig");
 const dock_scene = @import("dock_scene.zig");
 const Server = @import("server.zig").Server;
@@ -65,6 +67,9 @@ pub const MenuUi = struct {
     scratch: std.ArrayList(u8) = .empty,
     /// Device pixels per logical pixel of the output the menu opened on.
     scale: i32 = 1,
+    /// The window whose menu is open (a title bar's right click), if that is
+    /// the menu that is open. Checked for being alive before it is used.
+    menu_window: ?*types.Window = null,
 
     pub fn create(server: *Server) !*MenuUi {
         const ui = try server.gpa.create(MenuUi);
@@ -131,6 +136,33 @@ pub const MenuUi = struct {
         server.seat.pointerNotifyClearFocus();
         ui.sync();
         return true;
+    }
+
+    /// Window Maker's window menu of `win`, at the pointer.
+    pub fn openWindowMenu(ui: *MenuUi, win: *types.Window) void {
+        const server = ui.server;
+        var arena: std.heap.ArenaAllocator = .init(server.gpa);
+        defer arena.deinit();
+        const built = winmenu.build(arena.allocator(), server.wm, win) catch |err| {
+            log.err("cannot build the window menu: {t}", .{err});
+            return;
+        };
+        ui.menu_window = null;
+        if (ui.openCustom(built.title, built.items)) ui.menu_window = win;
+    }
+
+    /// A row of the window menu was chosen.
+    fn windowMenuCommand(ui: *MenuUi, id: u32) void {
+        const server = ui.server;
+        const wm = server.wm;
+        const win = ui.menu_window orelse return;
+        ui.menu_window = null;
+        if (!action.windowAlive(wm, win)) return;
+        const choice = winmenu.decode(id) orelse return;
+        switch (choice) {
+            .close => backend.closeWindow(win.obj),
+            .op => |op| action.windowOp(wm, win, op),
+        }
     }
 
     /// The output rectangle (desk coordinates) at a point.
@@ -238,7 +270,7 @@ pub const MenuUi = struct {
                 } else |err| log.warn("EXEC `{s}` cannot be run: {t}", .{ cmd, err });
             },
             .shexec => |cmd| proc.spawnShell(wm, cmd),
-            .custom => |id| server.dock_ui.menuCommand(id),
+            .custom => |id| if (winmenu.isWindowId(id)) ui.windowMenuCommand(id) else server.dock_ui.menuCommand(id),
             .focus_window => |w| {
                 // Restores it when minimized, changes to its workspace, focuses.
                 wm.dock_activate = w;

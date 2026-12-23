@@ -29,14 +29,40 @@ A port of Window Maker's `framewin.c`, new style (`TitleBarStyle = new`), so num
   a title that is too long ends in `...`;
 - resize bar (`resizebar`): 8 px below floating windows, corner handles 28 px wide (less on narrow windows), the middle
   changes only the height; tiled windows have none;
-- the border (`border_*`) goes around the whole frame.
+- the border (`border_*`) goes around the whole frame; in the classic layout there is none unless
+  `classic_border = true` (the title bar is the frame, and no colour marks a window as floating).
+
+## Window menu, maximizing, shade
+
+A right click on a title bar (or on one of its buttons) opens Window Maker's window menu (`winmenu.zig`):
+Maximize / Unmaximize, Other maximization > (Vertical, Horizontal, Left half, Right half, Top half, Bottom half, the
+four corners), Miniaturize, Shade / Unshade, Hide, Move To > (the workspaces of the output), Options > Omnipresent,
+Close. Rows that make no sense for the window are greyed out (a tiled window has no halves and no shade).
+
+Maximizing a floating window takes part of the work area for its whole frame (`maxgeom.zig`, Window Maker's
+`MAX_VERTICAL`, `MAX_LEFTHALF`, ...); choosing the same kind again goes back to where the window was; moving or
+resizing it by hand forgets that. A tiled window's Maximize is `maximize_column`.
+
+Shade rolls a floating window up to its title bar (the client is hidden, it keeps its size). A double click on the
+title bar does it, as in Window Maker; on a tiled window a double click maximizes its column instead.
+
+The same operations as commands for `bind(...)` (none bound by default, as in Window Maker; see the commented
+examples in `default_config.lua`): `maximize_window`, `maximize_vertical`, `maximize_horizontal`,
+`maximize_left_half`, `maximize_right_half`, `maximize_top_half`, `maximize_bottom_half`, `maximize_top_left`,
+`maximize_top_right`, `maximize_bottom_left`, `maximize_bottom_right`, `shade_window`.
 
 Mouse: drag the title bar to move (a tiled window floats after `drag_threshold`, or is reordered with
-`tiled_drag = "reorder"`); a double click maximizes the column of a tiled window; the buttons act when released over
+`tiled_drag = "reorder"`); a double click shades a floating window and maximizes the column of a tiled one; the buttons act when released over
 the button they were pressed on, and are drawn pushed in meanwhile; the resize bar resizes.
+
+The bars are thin, so a press up to `grab_margin` pixels (default 6) beside one still grabs it, and the resize
+cursor shows there too.
 
 `NoTitlebar` and `NoResizebar` in WMWindowAttributes turn the parts off for one application. Fullscreen windows and
 DockApps have no frame.
 
-Not done: the window menu, shading, `NoCloseButton` / `NoMiniaturizeButton`, the `old` and `next` styles, gradient
-textures, `manual` placement, a wlprefs page (see [TODO.md](TODO.md)).
+Not in the window menu: Resize/Move, Select, Attributes..., Launch, Kill, Keep on top / Keep at bottom (there is no
+such layer yet).
+
+Not done: `NoCloseButton` / `NoMiniaturizeButton`, the `old` and `next` styles, gradient textures, `manual`
+placement, snapping to the screen edge, a wlprefs page (see [TODO.md](TODO.md)).

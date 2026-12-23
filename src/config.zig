@@ -305,6 +305,13 @@ pub const Config = struct {
     window_layout: WindowLayout = .scrolling,
     /// Where a new window opens when `window_layout = "classic"`.
     window_placement: WindowPlacement = .auto,
+    /// Draw the border (`border_*`) in the `classic` layout too. Off: windows
+    /// there have no border, the title bar is their frame (so the colour that
+    /// marks a floating window is gone).
+    classic_border: bool = false,
+    /// Pixels around a title bar and resize bar where a press still grabs
+    /// the bar (to move or resize the window): they are thin.
+    grab_margin: i32 = 6,
 
     /// Extra space kept free on each side of the work area.
     strut_left: i32 = 0,

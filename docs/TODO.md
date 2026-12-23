@@ -11,10 +11,11 @@
         `title_clearance`, `title_min_height`, `title_max_height`, the seven title colours and `font_window_title`
         (the options exist in `config.lua`; wlprefs does not know them yet: `wlprefs/src/settings.zig` for the keys,
         `panels.zig` "Window Handling" for the widgets, `window.zig` key list).
-  - [ ] **Window menu** (right click on a title bar; Window Maker: Maximize, Miniaturize, Shade, Hide, Move To,
-        Attributes, Close). Needs a window-specific menu in `menu_model.zig`; `cursor.zig` `pressDeco` has the place
-        (`.title` with the right button).
-  - [ ] **Shade** (Window Maker's double click on a title bar; here a double click only maximizes a tiled window's column).
+  - [x] **Window menu** (right click on a title bar), **maximize** variants of a floating window, **shade**: see
+        [TITLEBAR.md](TITLEBAR.md); not compiled yet either. Still missing from Window Maker's menu: Resize/Move,
+        Select, Attributes..., Launch, Kill, Keep on top / at bottom (needs layers).
+  - [ ] Snap to the screen edge (`SnapToTopMaximizesFullscreen`, `DragMaximizedWindow`), half-maximized windows moving
+        between screens, `AlternativeHalfMaximized`, "Central" and "Tiled" (MAXIMUS) of "Other maximization".
   - [ ] `NoCloseButton` / `NoMiniaturizeButton` attributes (`titlebar.parts` has `want_left` / `want_right` for it).
   - [ ] Title bar styles `old` and `next` (`TitleBarStyle`), gradient / pixmap textures, themes for the title colours,
         title bar for DockApps never (as in Window Maker).

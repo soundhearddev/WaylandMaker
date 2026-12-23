@@ -228,6 +228,8 @@ pub fn tileWindow(wm: *WindowManager, win: *Window) void {
 
     win.mode = .tiled;
     win.forced_float = false;
+    win.max_kind = null;
+    win.shaded = false;
 }
 
 pub fn setFullscreen(wm: *WindowManager, win: *Window) void {

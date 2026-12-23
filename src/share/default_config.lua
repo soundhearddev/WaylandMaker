@@ -11,6 +11,8 @@ center_focused_column = "on_overflow"   -- on_overflow | always | never
 new_window = "new_column"               -- new_column | stack
 window_layout = "classic"        -- classic: every window floats, as in Window Maker | scrolling: niri-style strip of columns
 window_placement = "auto"        -- classic layout, where a new window opens: auto | smart | cascade | random | center
+classic_border = false           -- classic layout: false = no border at all (no floating colour), true = the border_* colours
+grab_margin = 6                  -- pixels around title bar and resize bar that still grab them
 focus_new_windows = true         -- a new window takes the keyboard focus (false: opens in the background)
 -- ---- external monitors ------------------------------------------------------
 output_order = "position"        -- position (left to right) | connection: order of focus_output_next/prev
@@ -329,6 +331,18 @@ bind("Super+t", "toggle_floating")
 bind("Super+f", "toggle_fullscreen")
 bind("Super+d", "maximize_column")   -- fills the work area, others are pushed aside
 bind("Super+Shift+f", "maximize_column")
+-- Window Maker's maximizing of a floating window (classic layout); a title bar's right click has the same in a menu.
+-- All of them are Window Maker's keys without a default there too. The same key again goes back.
+-- bind("Super+Alt+Up",    "maximize_window")        -- the column of a tiled window
+-- bind("Super+Alt+v",     "maximize_vertical")
+-- bind("Super+Alt+h",     "maximize_horizontal")
+-- bind("Super+Alt+Left",  "maximize_left_half")
+-- bind("Super+Alt+Right", "maximize_right_half")
+-- bind("Super+Alt+k",     "maximize_top_half")
+-- bind("Super+Alt+j",     "maximize_bottom_half")
+-- bind("Super+Alt+y", "maximize_top_left")   bind("Super+Alt+u", "maximize_top_right")
+-- bind("Super+Alt+b", "maximize_bottom_left") bind("Super+Alt+n", "maximize_bottom_right")
+-- bind("Super+Alt+s",     "shade_window")           -- roll up to the title bar
 
 -- focus
 bind("Super+h", "focus_left")

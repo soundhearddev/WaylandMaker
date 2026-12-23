@@ -39,6 +39,7 @@ const std = @import("std");
 // that belongs to the compositor comes from `backend`, see backend.zig.
 const wayland = @import("wayland");
 const config = @import("config.zig");
+const maxgeom = @import("maxgeom.zig");
 const animation = @import("animation.zig");
 const miniaturize = @import("miniaturize.zig");
 const wm_attr = @import("wm_attr.zig");
@@ -71,6 +72,9 @@ pub const Rect = struct {
 // ============================================================================
 
 pub const Mode = enum { tiled, floating, fullscreen };
+
+/// Which part of the work area a maximized floating window takes (maxgeom.zig).
+pub const MaxKind = maxgeom.Kind;
 
 /// Where a fullscreen window returns to when it leaves fullscreen.
 pub const Restore = enum { tiled, floating };
@@ -120,6 +124,15 @@ pub const Window = struct {
     /// rule or hint would float it): it goes back into the strip when the
     /// layout changes to `scrolling` (manage.syncLayout).
     forced_float: bool = false,
+
+    /// A floating window that was maximized (Window Maker's Maximize and "Other
+    /// maximization"), and the client area it had before, output-local. Any
+    /// move or resize by hand forgets it: the window keeps what it has.
+    max_kind: ?MaxKind = null,
+    max_restore: Rect = .{},
+    /// Rolled up to its title bar (Window Maker's Shade). Floating windows with
+    /// a title bar only.
+    shaded: bool = false,
 
     /// Window Maker "Omnipresent": follows the user to every workspace.
     /// Only meaningful while floating (see isOmnipresent).
@@ -230,7 +243,10 @@ pub const Window = struct {
 
     /// Border width for this window (`NoBorder` removes it).
     pub fn borderWidth(w: *const Window, cfg: *const config.Config) i32 {
-        return if (w.attrs.is("no_border")) 0 else cfg.border_width;
+        if (w.attrs.is("no_border")) return 0;
+        // The classic layout has no coloured border unless asked for.
+        if (cfg.window_layout == .classic and !cfg.classic_border) return 0;
+        return cfg.border_width;
     }
 
     /// Height/width bounds honouring the client's hints.
@@ -725,6 +741,24 @@ pub const Command = union(enum) {
     move_to_output_right,
     move_to_output_up,
     move_to_output_down,
+
+    /// Window Maker's Maximize for the focused window: the column of a tiled
+    /// one, the whole work area for a floating one (again: back).
+    maximize_window,
+    /// Window Maker's "Other maximization" of a floating window (the same
+    /// command again goes back).
+    maximize_vertical,
+    maximize_horizontal,
+    maximize_left_half,
+    maximize_right_half,
+    maximize_top_half,
+    maximize_bottom_half,
+    maximize_top_left,
+    maximize_top_right,
+    maximize_bottom_left,
+    maximize_bottom_right,
+    /// Roll the focused floating window up to its title bar and down again.
+    shade_window,
 };
 
 // ============================================================================

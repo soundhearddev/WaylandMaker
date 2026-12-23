@@ -111,6 +111,7 @@ fn snapshot(seat: *Seat, w: *Window) void {
     if (w.mode == .floating) {
         w.float_rect = seat.op_start_rect;
         w.has_float_rect = true;
+        w.max_kind = null; // moved or resized by hand: no longer "maximized"
     }
 }
 

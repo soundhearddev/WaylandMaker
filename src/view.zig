@@ -206,7 +206,8 @@ pub const View = struct {
         // `clip` (relative to the content's corner) cuts it further.
         view.surface_tree.node.setPosition(0, 0);
         const content: Rect = .{ .x = 0, .y = 0, .w = p.rect.w, .h = p.rect.h };
-        const shown = if (p.clip) |c| intersect(content, c) else content;
+        // A shaded window shows its title bar only.
+        const shown = if (p.shaded) null else if (p.clip) |c| intersect(content, c) else content;
         if (shown) |r| {
             const clip: wlr.Box = .{ .x = geo.x + r.x, .y = geo.y + r.y, .width = r.w, .height = r.h };
             view.surface_tree.node.setEnabled(true);
@@ -273,7 +274,7 @@ pub const View = struct {
     /// buffer until the new one is there, and both change in the same frame.
     /// A smaller size crops the old buffer at once.
     fn frameSize(view: *const View, p: manage.Placement) [2]i32 {
-        const full = [2]i32{ p.rect.w, p.rect.h };
+        const full = [2]i32{ p.rect.w, if (p.shaded) 0 else p.rect.h };
         if (view.pending_serial == null or p.mode == .fullscreen or p.dockapp_up != null) return full;
         const toplevel = view.toplevel orelse return full;
         const geo = toplevel.base.geometry;

@@ -76,7 +76,7 @@ pub const Cursor = struct {
     /// A press on a button of a title bar, until the button is let go.
     deco_press: ?DecoPress = null,
     /// The last press on a title bar (a second one soon after is a double click).
-    last_title_click: struct { win: ?*types.Window = null, ms: u32 = 0 } = .{},
+    last_title_click: struct { win: ?*types.Window = null, ms: u32 = 0, x: f64 = 0, y: f64 = 0 } = .{},
 
     motion: wl.Listener(*wlr.Pointer.event.Motion) = .init(onMotion),
     motion_absolute: wl.Listener(*wlr.Pointer.event.MotionAbsolute) = .init(onMotionAbsolute),
@@ -287,6 +287,22 @@ pub const Cursor = struct {
     /// The part of a window's frame at the point, if that is what lies on
     /// top there. The frame is not a surface, so `hitAt` does not see it.
     fn decoAt(c: *Cursor, lx: f64, ly: f64) ?DecoHit {
+        if (c.decoExact(lx, ly)) |d| return d;
+        // The bars are thin: a point just beside one (on no client) still
+        // grabs it. Look `grab_margin` pixels away in every direction.
+        const m: f64 = @floatFromInt(c.server.wm.cfg.grab_margin);
+        if (m <= 0 or c.server.lock.locked) return null;
+        if (c.hitAt(lx, ly) != null) return null;
+        const probes = [_][2]f64{
+            .{ 0, m },  .{ 0, -m }, .{ -m, 0 }, .{ m, 0 },
+            .{ -m, m }, .{ m, m },  .{ -m, -m }, .{ m, -m },
+            .{ 0, m / 2 }, .{ 0, -m / 2 }, .{ -m / 2, 0 }, .{ m / 2, 0 },
+        };
+        for (probes) |pr| if (c.decoExact(lx + pr[0], ly + pr[1])) |d| return d;
+        return null;
+    }
+
+    fn decoExact(c: *Cursor, lx: f64, ly: f64) ?DecoHit {
         if (c.server.lock.locked) return null;
         var sx: f64 = undefined;
         var sy: f64 = undefined;
@@ -348,14 +364,27 @@ pub const Cursor = struct {
             .title => {
                 action.requestFocus(wm, d.win);
                 const last = c.last_title_click;
-                if (last.win == d.win and event.time_msec -% last.ms < double_click_ms) {
+                // A double click: soon after the first and on the same spot (a
+                // quick second grab after moving the window is not one).
+                const same_spot = @abs(c.wlr_cursor.x - last.x) + @abs(c.wlr_cursor.y - last.y) < 8;
+                if (last.win == d.win and same_spot and event.time_msec -% last.ms < double_click_ms) {
                     c.last_title_click = .{};
-                    // Window Maker shades the window; here a tiled one fills the
-                    // work area (its column is maximized) and back.
-                    if (d.win.column) |col| manage.requestMaximize(wm, d.win, !col.isMaximized());
-                    return;
+                    // Window Maker shades a window (rolls it up to its title bar
+                    // and down again); a tiled one has no such state: its column
+                    // fills the work area (is maximized) and back.
+                    switch (d.win.mode) {
+                        .floating => {
+                            action.windowOp(wm, d.win, .shade);
+                            return;
+                        },
+                        .tiled => if (d.win.column) |col| {
+                            manage.requestMaximize(wm, d.win, !col.isMaximized());
+                            return;
+                        },
+                        .fullscreen => {},
+                    }
                 }
-                c.last_title_click = .{ .win = d.win, .ms = event.time_msec };
+                c.last_title_click = .{ .win = d.win, .ms = event.time_msec, .x = c.wlr_cursor.x, .y = c.wlr_cursor.y };
                 if (seat) |s| c.beginOp(s, .move, d.win, event.button);
             },
             .resize_left, .resize_middle, .resize_right => {
@@ -662,6 +691,23 @@ pub const Cursor = struct {
         {
             c.buttons_down += 1;
             return;
+        }
+
+        // A right click on a title bar (or its buttons): the window menu.
+        if (!server.lock.locked and pressed and event.button == btn_right and !server.dnd.dragging() and
+            keys.normalize(c.heldMods()) != keys.normalize(config.modsBits(wm.cfg.mouse_mod)))
+        {
+            if (c.decoAt(c.wlr_cursor.x, c.wlr_cursor.y)) |d| switch (d.part) {
+                .title, .left_button, .right_button => {
+                    action.requestFocus(wm, d.win);
+                    server.menu_ui.openWindowMenu(d.win);
+                    if (server.menu_ui.isOpen()) {
+                        c.buttons_down += 1;
+                        return;
+                    }
+                },
+                else => {},
+            };
         }
 
         // Window Maker's title bar, its buttons and the resize bar: they are

@@ -74,6 +74,8 @@ pub const Placement = struct {
     top: i32 = 0,
     bottom: i32 = 0,
     title_state: TitleState = .unfocused,
+    /// Rolled up: only the title bar shows, the client is hidden.
+    shaded: bool = false,
     border: types.BorderKind = .none,
     border_width: i32 = 0,
     mode: types.Mode = .tiled,
@@ -943,7 +945,8 @@ fn applyRender(wm: *WindowManager, sink: Sink, win: *Window, focused: bool) void
 
     const bw = win.borderWidth(cfg);
     const top = titlebar.top(cfg, win);
-    const bottom = titlebar.bottom(cfg, win);
+    const shaded = win.shaded and win.mode == .floating and top > 0;
+    const bottom = if (shaded) 0 else titlebar.bottom(cfg, win);
 
     if (win.mode == .fullscreen) {
         // Fullscreen covers its output and has no border, and does not travel.
@@ -980,7 +983,7 @@ fn applyRender(wm: *WindowManager, sink: Sink, win: *Window, focused: bool) void
 
     // The clip is measured around the whole frame, then given relative to the
     // content's corner (the title bar lies above it).
-    const frame: types.Rect = .{ .x = rect.x, .y = rect.y - top, .w = rect.w, .h = rect.h + top + bottom };
+    const frame: types.Rect = .{ .x = rect.x, .y = rect.y - top, .w = rect.w, .h = (if (shaded) 0 else rect.h) + top + bottom };
     var clip = motion.visibleBox(frame, bw, work, vis.reveal);
     if (clip) |*c| c.y -= top;
 
@@ -1000,6 +1003,7 @@ fn applyRender(wm: *WindowManager, sink: Sink, win: *Window, focused: bool) void
         .top = top,
         .bottom = bottom,
         .title_state = title_state,
+        .shaded = shaded,
         .border = shown,
         .border_width = bw,
         .mode = win.mode,
@@ -1673,6 +1677,128 @@ test "titlebar: a floating window also gets the resize bar, NoTitlebar-less wind
     f.wm.cfg.resizebar = false;
     f.pass();
     try testing.expectEqual(@as(i32, 0), f.rec.lastPlace(a).?.bottom);
+}
+
+test "maximizing a floating window: halves, back again, and a hand move forgets it" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+    f.wm.cfg.classic_border = false;
+
+    const a = try f.open("a");
+    f.pass();
+    f.pass();
+    const before = a.float_rect;
+    const work = a.workspace.?.output.workArea();
+
+    action.windowOp(&f.wm, a, .{ .maximize = .left_half });
+    f.pass();
+    try testing.expectEqual(@divTrunc(work.w, 2), a.float_rect.w);
+    try testing.expectEqual(work.h, a.float_rect.h);
+    try testing.expectEqual(types.MaxKind.left_half, a.max_kind.?);
+
+    // Another kind replaces it but keeps the first restore point.
+    action.windowOp(&f.wm, a, .{ .maximize = .full });
+    f.pass();
+    try testing.expectEqual(work.w, a.float_rect.w);
+
+    // The same kind again: back to the start.
+    action.windowOp(&f.wm, a, .{ .maximize = .full });
+    f.pass();
+    try testing.expectEqual(before, a.float_rect);
+    try testing.expect(a.max_kind == null);
+
+    // The command, on the focused window.
+    f.press(.maximize_top_left);
+    f.pass();
+    try testing.expectEqual(types.MaxKind.top_left, a.max_kind.?);
+}
+
+test "maximize_window on a tiled window maximizes its column" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = try f.open("a");
+    _ = try f.open("b");
+    f.pass();
+    f.pass();
+    try testing.expect(a.mode == .tiled);
+    action.windowOp(&f.wm, a, .{ .maximize = .full });
+    try testing.expect(a.column.?.isMaximized());
+    // A half means nothing in the strip.
+    action.windowOp(&f.wm, a, .{ .maximize = .left_half });
+    try testing.expect(a.max_kind == null);
+}
+
+test "shade: only a floating window with a title bar; the client is not drawn, the frame is the title bar" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+
+    const a = try f.open("a");
+    f.pass();
+    f.pass();
+    // No title bar: nothing to roll up to.
+    action.windowOp(&f.wm, a, .shade);
+    try testing.expect(!a.shaded);
+
+    f.wm.cfg.titlebar = true;
+    f.pass();
+    action.windowOp(&f.wm, a, .shade);
+    f.pass();
+    try testing.expect(a.shaded);
+    const p = f.rec.lastPlace(a).?;
+    try testing.expect(p.shaded);
+    try testing.expectEqual(@as(i32, 0), p.bottom);
+
+    action.windowOp(&f.wm, a, .shade);
+    f.pass();
+    try testing.expect(!a.shaded and !f.rec.lastPlace(a).?.shaded);
+}
+
+test "omnipresent and move to workspace through the window menu's operations" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+    const a = try f.open("a");
+    f.pass();
+    f.pass();
+    action.windowOp(&f.wm, a, .omnipresent);
+    try testing.expect(a.sticky);
+    action.windowOp(&f.wm, a, .omnipresent);
+    try testing.expect(!a.sticky);
+    action.windowOp(&f.wm, a, .{ .move_to_workspace = 1 });
+    f.pass();
+    try testing.expect(a.workspace.? == &a.workspace.?.output.workspaces[1]);
+}
+
+test "window menu: the rows follow the window's state" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+    const a = try f.open("a");
+    f.pass();
+    f.pass();
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const built = try @import("winmenu.zig").build(arena.allocator(), &f.wm, a);
+    try testing.expectEqualStrings("Maximize", built.items[0].label);
+    try testing.expect(built.items[0].enabled);
+    try testing.expectEqualStrings("Other maximization", built.items[1].label);
+    try testing.expect(built.items[1].enabled and built.items[1].sub.len == 10);
+    // No title bar: Shade is greyed out.
+    try testing.expectEqualStrings("Shade", built.items[3].label);
+    try testing.expect(!built.items[3].enabled);
+    try testing.expectEqualStrings("Close", built.items[built.items.len - 1].label);
+
+    action.windowOp(&f.wm, a, .{ .maximize = .full });
+    const again = try @import("winmenu.zig").build(arena.allocator(), &f.wm, a);
+    try testing.expectEqualStrings("Unmaximize", again.items[0].label);
 }
 
 test "the exit command ends the loop" {
