@@ -258,7 +258,7 @@ pub const Keyboard = struct {
         if (server.menu_ui.key(syms.slice())) return kb.consume(evdev);
 
         const mods: u32 = @bitCast(wlr_kb.getModifiers());
-        const index = keys.find(server.wm.cfg.binds, mods, syms.slice()) orelse {
+        const index = keys.findFor(server.wm.cfg.binds, mods, syms.slice(), server.wm.cfg.window_layout) orelse {
             // `WMAKER_LOG=info,keyboard=debug` shows what a press that does
             // nothing looked like: which modifiers and which keysyms the
             // compositor saw, to compare with the bind in config.lua.

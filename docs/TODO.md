@@ -7,10 +7,9 @@
       `NoResizebar` working. Tested on the model (`framegeom.zig`, `placement.zig`, `manage.zig`); the drawing and the
       mouse handling (`titlebar_scene.zig`, `cursor.zig`) are **not compiled or run yet**, expect small fixes.
       Still open:
-  - [ ] **wlprefs pages** for `window_layout`, `window_placement`, `titlebar`, `resizebar`, `title_justify`,
-        `title_clearance`, `title_min_height`, `title_max_height`, the seven title colours and `font_window_title`
-        (the options exist in `config.lua`; wlprefs does not know them yet: `wlprefs/src/settings.zig` for the keys,
-        `panels.zig` "Window Handling" for the widgets, `window.zig` key list).
+  - [x] **wlprefs pages** for all of these (Window Handling, Appearance and Fonts have tabs now, see
+        [WMPREFS.md](WMPREFS.md)), and the layout of a key binding in Keyboard Shortcuts ("Active in"); the tabs and the
+        new widgets are not compiled or looked at yet (`wlprefs --shot DIR` draws every tab).
   - [x] **Window menu** (right click on a title bar), **maximize** variants of a floating window, **shade**: see
         [TITLEBAR.md](TITLEBAR.md); not compiled yet either. Still missing from Window Maker's menu: Resize/Move,
         Select, Attributes..., Launch, Kill, Keep on top / at bottom (needs layers).

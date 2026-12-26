@@ -21,6 +21,8 @@ const zlua = @import("zlua");
 pub const State = zlua.Lua;
 
 pub const T_NIL = zlua.LuaType.nil;
+pub const T_NONE = zlua.LuaType.none;
+pub const T_STRING = zlua.LuaType.string;
 pub const T_TABLE = zlua.LuaType.table;
 pub const T_FUNCTION = zlua.LuaType.function;
 

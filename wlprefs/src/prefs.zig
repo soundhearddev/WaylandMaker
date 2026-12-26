@@ -210,6 +210,7 @@ pub const Prefs = struct {
                 .combo = try ea.dupe(u8, e.combo),
                 .action = try ea.dupe(u8, e.action),
                 .user = e.user,
+                .layout = e.layout,
             });
         }
         p.edit_binds = list;
@@ -227,7 +228,7 @@ pub const Prefs = struct {
     /// Set entry `index` (null: add one) to `combo` -> `action`. A binding on
     /// the same keys as another entry replaces that one (the compositor's own
     /// rule). Returns the reason it was refused, if it was.
-    pub fn bindSet(p: *Prefs, index: ?usize, combo_in: []const u8, action_in: []const u8) !?[]const u8 {
+    pub fn bindSet(p: *Prefs, index: ?usize, combo_in: []const u8, action_in: []const u8, layout: binds.Layout) !?[]const u8 {
         const combo = std.mem.trim(u8, combo_in, " \t");
         const action = std.mem.trim(u8, action_in, " \t");
         if (p.bindProblem(combo, action)) |m| return m;
@@ -239,19 +240,28 @@ pub const Prefs = struct {
             .combo = try ea.dupe(u8, combo),
             .action = try ea.dupe(u8, action),
             .user = true,
+            .layout = layout,
         };
 
         const norm = try binds.normalize(ea, combo);
-        // Another entry on the same keys goes away.
+        // Another entry on the same keys goes away where both are active
+        // (the compositor's rule): a `classic` entry leaves a `scrolling` one
+        // alone, and takes `classic` from one for both layouts.
         var i: usize = 0;
         var target: ?usize = index;
         while (i < list.items.len) {
             const other = try binds.normalize(ea, list.items[i].combo);
-            if (std.mem.eql(u8, other, norm) and (index == null or i != index.?)) {
-                _ = list.orderedRemove(i);
-                if (target) |t| if (i < t) {
-                    target = t - 1;
-                };
+            const same_keys = std.mem.eql(u8, other, norm) and (index == null or i != index.?);
+            if (same_keys and list.items[i].layout.overlaps(layout)) {
+                if (list.items[i].layout == .both and layout != .both) {
+                    list.items[i].layout = layout.rest();
+                    i += 1;
+                } else {
+                    _ = list.orderedRemove(i);
+                    if (target) |t| if (i < t) {
+                        target = t - 1;
+                    };
+                }
             } else i += 1;
         }
         if (target) |t| {
@@ -734,10 +744,10 @@ test "editing the key bindings: add, change, remove, and the file ends up with t
         if (std.mem.eql(u8, e.combo, "Super+h")) h_index = i;
         if (std.mem.eql(u8, e.combo, "Super+x")) x_index = i;
     }
-    try testing.expect((try p.bindSet(q_index, "Super+q", "exit")) == null);
+    try testing.expect((try p.bindSet(q_index, "Super+q", "exit", .both)) == null);
     try p.bindRemove(h_index);
-    try testing.expect((try p.bindSet(null, "Super+m", "minimize")) == null);
-    try testing.expect((try p.bindSet(x_index -| 1, "Super+x", "shell notify-send new")) == null or true);
+    try testing.expect((try p.bindSet(null, "Super+m", "minimize", .both)) == null);
+    try testing.expect((try p.bindSet(x_index -| 1, "Super+x", "shell notify-send new", .both)) == null or true);
     try testing.expect(p.bindsDirty());
     try testing.expect(p.dirty());
     try testing.expect(p.changed() >= 1);
@@ -782,19 +792,19 @@ test "bindings: bad keys and bad actions are refused with a reason; same keys re
     defer p.deinit();
     const n = p.bindList().len;
 
-    try testing.expect((try p.bindSet(null, "", "close")) != null);
-    try testing.expect((try p.bindSet(null, "Hyper+q", "close")) != null);
-    try testing.expect((try p.bindSet(null, "Super+NoSuchKey", "close")) != null);
-    try testing.expect((try p.bindSet(null, "Super+q", "")) != null);
-    try testing.expect((try p.bindSet(null, "Super+q", "clsoe")) != null);
-    try testing.expect((try p.bindSet(null, "Super+q", "workspace 99")) != null);
-    try testing.expect((try p.bindSet(null, "Super+q", "spawn")) != null);
+    try testing.expect((try p.bindSet(null, "", "close", .both)) != null);
+    try testing.expect((try p.bindSet(null, "Hyper+q", "close", .both)) != null);
+    try testing.expect((try p.bindSet(null, "Super+NoSuchKey", "close", .both)) != null);
+    try testing.expect((try p.bindSet(null, "Super+q", "", .both)) != null);
+    try testing.expect((try p.bindSet(null, "Super+q", "clsoe", .both)) != null);
+    try testing.expect((try p.bindSet(null, "Super+q", "workspace 99", .both)) != null);
+    try testing.expect((try p.bindSet(null, "Super+q", "spawn", .both)) != null);
     // Nothing of that changed anything.
     try testing.expectEqual(n, p.bindList().len);
     try testing.expect(!p.dirty());
 
     // Same keys as an existing entry: that one is replaced, not duplicated.
-    try testing.expect((try p.bindSet(null, "mod4+Q", "exit")) == null);
+    try testing.expect((try p.bindSet(null, "mod4+Q", "exit", .both)) == null);
     try testing.expectEqual(n, p.bindList().len);
     var count_q: usize = 0;
     for (p.bindList()) |e| {
@@ -805,7 +815,7 @@ test "bindings: bad keys and bad actions are refused with a reason; same keys re
     try testing.expectEqual(@as(usize, 1), count_q);
 
     // Umlauts work as key names.
-    try testing.expect((try p.bindSet(null, "Super+ü", "minimize")) == null);
+    try testing.expect((try p.bindSet(null, "Super+ü", "minimize", .both)) == null);
     try testing.expect(p.bindProblem("Super+ü", "minimize") == null);
 }
 

@@ -167,6 +167,9 @@ pub const Window = struct {
     bind_scroll: i32 = 0,
     /// First theme row shown in the Appearance page's list.
     theme_scroll: i32 = 0,
+    /// The chosen tab of the pages that have tabs.
+    tab_handling: u8 = 0,
+    tab_appearance: u8 = 0,
     /// The key binding editor's state.
     bind_ui: panels.BindUi = .{},
     /// The text fields of the page last drawn, in order (Tab walks them).
@@ -577,6 +580,7 @@ pub const Window = struct {
                 const e = list[i];
                 b.keys.set(e.combo);
                 b.action.set(e.action);
+                b.layout = e.layout;
                 b.editing = true;
                 b.edit_index = i;
                 b.recording = false;
@@ -602,7 +606,7 @@ pub const Window = struct {
                 win.focused_text = null;
             },
             .ok => {
-                const problem = win.prefs.bindSet(b.edit_index, b.keys.get(), b.action.get()) catch {
+                const problem = win.prefs.bindSet(b.edit_index, b.keys.get(), b.action.get(), b.layout) catch {
                     b.setMessage("Out of memory");
                     return;
                 };
@@ -671,9 +675,17 @@ pub const Window = struct {
     fn pageKeys(cat: Category) []const []const u8 {
         return switch (cat) {
             .focus => &.{ "focus_follows_mouse", "focus_new_windows", "center_focused_column" },
-            .window_handling => &.{ "new_window", "gap", "outer_gap", "min_window_size" },
+            .window_handling => &.{
+                "window_layout",  "window_placement", "classic_border",    "new_window",       "gap",
+                "outer_gap",      "min_window_size",  "titlebar",          "resizebar",        "title_justify",
+                "title_clearance", "title_min_height", "title_max_height", "grab_margin",
+            },
             .workspace => &.{ "workspace_count", "workspace_names", "workspace_wrap", "default_column_width", "width_step", "width_presets" },
-            .appearance => &.{ "border_width", "border_focused", "border_unfocused", "border_floating", "theme" },
+            .appearance => &.{
+                "border_width",         "border_focused",      "border_unfocused",   "border_floating",     "theme",
+                "title_focused_back",   "title_focused_text",  "title_pfocused_back", "title_pfocused_text",
+                "title_unfocused_back", "title_unfocused_text", "resizebar_back",
+            },
             .mouse_settings => &.{ "mouse_mod", "drag_threshold", "floating_size" },
             .ergonomic => &.{ "terminal", "launcher", "browser" },
             .docks => &.{
@@ -685,7 +697,7 @@ pub const Window = struct {
                 "dock_single_click",      "dock_save_state",  "clip_auto_collapse",   "clip_auto_raise",
                 "clip_scroll_workspaces",
             },
-            .font_simple => &.{ "font_menu_title", "font_menu", "font_dock" },
+            .font_simple => &.{ "font_menu_title", "font_menu", "font_dock", "font_window_title" },
             .keyboard_shortcuts => &.{"bind_layout"},
             else => &.{},
         };
@@ -716,9 +728,9 @@ pub const Window = struct {
         const s = win.cur();
         switch (cat) {
             .focus => panels.focus(ctx, ox, oy, s),
-            .window_handling => panels.windowHandling(ctx, ox, oy, s),
+            .window_handling => panels.windowHandling(ctx, ox, oy, s, &win.tab_handling),
             .workspace => panels.workspace(ctx, ox, oy, s),
-            .appearance => panels.appearance(ctx, ox, oy, s, &win.prefs.themes, &win.theme_scroll),
+            .appearance => panels.appearance(ctx, ox, oy, s, &win.prefs.themes, &win.theme_scroll, &win.tab_appearance),
             .mouse_settings => panels.mouse(ctx, ox, oy, s),
             .ergonomic => panels.ergonomic(ctx, ox, oy, s),
             .docks => panels.docks(ctx, ox, oy, s),
@@ -1037,22 +1049,35 @@ pub const Window = struct {
         const bytes = try win.gpa.alloc(u8, @intCast(win_width * win_height * 4));
         defer win.gpa.free(bytes);
 
-        // The banner first (nothing selected), then every section.
+        // The banner first (nothing selected), then every section; a page with
+        // tabs once per tab (NN-name-tabK.png).
         var i: usize = 0;
         while (i <= Category.all.len) : (i += 1) {
             win.selected = if (i == 0) null else Category.all[i - 1];
-            @memset(bytes, 0);
-            try win.paintAll(bytes.ptr);
+            const tab_count: u8 = if (win.selected) |cat| switch (cat) {
+                .window_handling, .appearance => 3,
+                else => 1,
+            } else 1;
+            var t: u8 = 0;
+            while (t < tab_count) : (t += 1) {
+                win.tab_handling = t;
+                win.tab_appearance = t;
+                @memset(bytes, 0);
+                try win.paintAll(bytes.ptr);
 
-            var cv = try gfx.Canvas.initForData(bytes.ptr, win_width, win_height, win_width * 4);
-            defer cv.deinit();
-            var name_buf: [64]u8 = undefined;
-            const name = if (win.selected) |cat| @tagName(cat) else "start";
-            const path = try std.fmt.allocPrintSentinel(win.gpa, "{s}/{d:0>2}-{s}.png", .{ dir, i, name }, 0);
-            defer win.gpa.free(path);
-            _ = &name_buf;
-            if (gfx.c.cairo_surface_write_to_png(cv.surface, path.ptr) != gfx.c.CAIRO_STATUS_SUCCESS) return error.WritePng;
+                var cv = try gfx.Canvas.initForData(bytes.ptr, win_width, win_height, win_width * 4);
+                defer cv.deinit();
+                const name = if (win.selected) |cat| @tagName(cat) else "start";
+                const path = if (tab_count > 1)
+                    try std.fmt.allocPrintSentinel(win.gpa, "{s}/{d:0>2}-{s}-tab{d}.png", .{ dir, i, name, t + 1 }, 0)
+                else
+                    try std.fmt.allocPrintSentinel(win.gpa, "{s}/{d:0>2}-{s}.png", .{ dir, i, name }, 0);
+                defer win.gpa.free(path);
+                if (gfx.c.cairo_surface_write_to_png(cv.surface, path.ptr) != gfx.c.CAIRO_STATUS_SUCCESS) return error.WritePng;
+            }
         }
+        win.tab_handling = 0;
+        win.tab_appearance = 0;
     }
 
     fn paintStrip(cv: *gfx.Canvas, win: *Window) void {

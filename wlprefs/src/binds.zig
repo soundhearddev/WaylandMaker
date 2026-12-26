@@ -10,6 +10,40 @@
 const std = @import("std");
 const xkb = @import("xkbcommon");
 
+/// In which window layout a binding is active: `bind(keys, cmd, { layout = "classic" })`
+/// (config.zig `BindLayout`, the same rule).
+pub const Layout = enum {
+    both,
+    scrolling,
+    classic,
+
+    /// Are the two ever active together?
+    pub fn overlaps(a: Layout, b: Layout) bool {
+        return a == .both or b == .both or a == b;
+    }
+
+    /// What a `both` bind keeps after `taken` is taken away from it.
+    pub fn rest(taken: Layout) Layout {
+        return switch (taken) {
+            .classic => .scrolling,
+            .scrolling => .classic,
+            .both => .both,
+        };
+    }
+
+    pub fn active(l: Layout, in: Layout) bool {
+        return l == .both or l == in;
+    }
+
+    pub fn label(l: Layout) [:0]const u8 {
+        return switch (l) {
+            .both => "both",
+            .scrolling => "scrolling",
+            .classic => "classic",
+        };
+    }
+};
+
 pub const Entry = struct {
     /// As written in the file: "Super+Shift+e".
     combo: []const u8,
@@ -17,7 +51,43 @@ pub const Entry = struct {
     action: []const u8,
     /// Comes from the user's config.lua (new, or replacing a default).
     user: bool,
+    /// The layout it is active in (the table of bind()'s third argument).
+    layout: Layout = .both,
 };
+
+/// The layout an argument of `bind` / `unbind` names: `{ layout = "classic" }`
+/// or just `"classic"`. null for what this window cannot read.
+pub fn scopeOf(a: std.mem.Allocator, raw: []const u8) !?Layout {
+    const t = std.mem.trim(u8, raw, " \t");
+    if (t.len >= 2 and t[0] == '{') {
+        if (lualine.tableLen(t) != t.len) return null;
+        var inner = std.mem.trim(u8, t[1 .. t.len - 1], " \t");
+        if (inner.len > 0 and inner[inner.len - 1] == ',') inner = std.mem.trim(u8, inner[0 .. inner.len - 1], " \t");
+        const asg = lualine.assignment(inner) orelse return null;
+        if (!std.mem.eql(u8, asg.key, "layout")) return null;
+        const name = (try lualine.unquote(a, asg.value)) orelse return null;
+        return std.meta.stringToEnum(Layout, name);
+    }
+    const name = (try lualine.unquote(a, t)) orelse return null;
+    return std.meta.stringToEnum(Layout, name);
+}
+
+/// Can `scopeOf` read it (without an allocator at hand)?
+fn scopeReadable(raw: []const u8) bool {
+    var buf: [96]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const r = scopeOf(fba.allocator(), raw) catch return false;
+    return r != null;
+}
+
+/// ` , { layout = "classic" }` for a bind limited to a layout, else nothing.
+fn scopeText(l: Layout) []const u8 {
+    return switch (l) {
+        .both => "",
+        .scrolling => ", { layout = \"scrolling\" }",
+        .classic => ", { layout = \"classic\" }",
+    };
+}
 
 /// "Shift+Super+E" and "super+shift+e" are the same key combination: the
 /// modifiers as a sorted lower-case set, then the key. The compositor
@@ -90,7 +160,7 @@ const Builder = struct {
         return null;
     }
 
-    fn add(b: *Builder, combo_text: []const u8, action_text: []const u8, user: bool) !void {
+    fn add(b: *Builder, combo_text: []const u8, action_text: []const u8, layout: Layout, user: bool) !void {
         const combo = std.mem.trim(u8, combo_text, " \t");
         const action = std.mem.trim(u8, action_text, " \t");
         if (combo.len == 0 or action.len == 0) return;
@@ -100,42 +170,66 @@ const Builder = struct {
             .combo = try b.a.dupe(u8, combo),
             .action = try b.a.dupe(u8, action),
             .user = user,
+            .layout = layout,
         };
-        if (b.find(n)) |i| {
-            b.list.items[i] = entry;
-            b.norm.items[i] = n;
+        // The compositor's rule: a later bind replaces an earlier one where
+        // both are active (a `classic` bind takes `classic` from a `both`
+        // one and leaves a `scrolling` one alone). A replacement keeps the
+        // place of the entry it replaces.
+        const at = b.take(n, layout);
+        if (at) |i| {
+            try b.list.insert(b.a, i, entry);
+            try b.norm.insert(b.a, i, n);
         } else {
             try b.list.append(b.a, entry);
             try b.norm.append(b.a, n);
         }
     }
 
-    fn remove(b: *Builder, combo_text: []const u8) !void {
-        const combo = std.mem.trim(u8, combo_text, " \t");
-        if (combo.len == 0) return;
-        const n = try normalize(b.a, combo);
-        if (b.find(n)) |i| {
-            _ = b.list.orderedRemove(i);
-            _ = b.norm.orderedRemove(i);
+    /// Take `layout` away from the entries on the combination `n`; the index
+    /// of the first one that went.
+    fn take(b: *Builder, n: []const u8, layout: Layout) ?usize {
+        var first: ?usize = null;
+        var i: usize = 0;
+        while (i < b.list.items.len) {
+            if (std.mem.eql(u8, b.norm.items[i], n) and b.list.items[i].layout.overlaps(layout)) {
+                if (b.list.items[i].layout == .both and layout != .both) {
+                    b.list.items[i].layout = layout.rest();
+                    i += 1;
+                } else {
+                    if (first == null) first = i;
+                    _ = b.list.orderedRemove(i);
+                    _ = b.norm.orderedRemove(i);
+                }
+            } else i += 1;
         }
+        return first;
     }
 
-    /// `bind("combo", "action")` and `unbind("combo")` lines. A loop that
-    /// makes binds is not a line wlprefs can read: those binds are missing
-    /// from the list (and are left alone in the file).
+    fn remove(b: *Builder, combo_text: []const u8, layout: Layout) !void {
+        const combo = std.mem.trim(u8, combo_text, " \t");
+        if (combo.len == 0) return;
+        _ = b.take(try normalize(b.a, combo), layout);
+    }
+
+    /// `bind("combo", "action"[, scope])` and `unbind("combo"[, scope])` lines.
+    /// A loop that makes binds is not a line wlprefs can read: those binds are
+    /// missing from the list (and are left alone in the file).
     fn feed(b: *Builder, text: []const u8, user: bool) !void {
         var lex: lualine.Lexer = .{};
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |raw| {
             const c = lualine.code(&lex, raw) orelse continue;
             const call = lualine.call(c.body) orelse continue;
-            if (std.mem.eql(u8, call.name, "bind") and call.n == 2) {
+            if (std.mem.eql(u8, call.name, "bind") and (call.n == 2 or call.n == 3)) {
                 const combo = (try lualine.unquote(b.a, call.args[0])) orelse continue;
                 const action = (try lualine.unquote(b.a, call.args[1])) orelse continue;
-                try b.add(combo, action, user);
-            } else if (std.mem.eql(u8, call.name, "unbind") and call.n == 1) {
+                const layout: Layout = if (call.n == 3) (try scopeOf(b.a, call.args[2])) orelse continue else .both;
+                try b.add(combo, action, layout, user);
+            } else if (std.mem.eql(u8, call.name, "unbind") and (call.n == 1 or call.n == 2)) {
                 const combo = (try lualine.unquote(b.a, call.args[0])) orelse continue;
-                try b.remove(combo);
+                const layout: Layout = if (call.n == 2) (try scopeOf(b.a, call.args[1])) orelse continue else .both;
+                try b.remove(combo, layout);
             }
         }
     }
@@ -154,8 +248,10 @@ pub fn computedBindLines(text: []const u8) usize {
         if (!lualine.callsFunction(c.body, "bind") and !lualine.callsFunction(c.body, "unbind")) continue;
         // A plain `bind("a", "b")` / `unbind("a")` is what the list shows.
         if (lualine.call(c.body)) |call| {
-            const plain_bind = std.mem.eql(u8, call.name, "bind") and call.n == 2;
-            const plain_unbind = std.mem.eql(u8, call.name, "unbind") and call.n == 1;
+            const plain_bind = std.mem.eql(u8, call.name, "bind") and
+                (call.n == 2 or (call.n == 3 and scopeReadable(call.args[2])));
+            const plain_unbind = std.mem.eql(u8, call.name, "unbind") and
+                (call.n == 1 or (call.n == 2 and scopeReadable(call.args[1])));
             if (plain_bind or plain_unbind) continue;
         }
         n += 1;
@@ -224,39 +320,102 @@ pub fn comboProblem(a: std.mem.Allocator, combo: []const u8) ?[]const u8 {
     return null;
 }
 
+/// What `list` binds `norm` to in `layout`: the action of the entry that is
+/// active there.
+fn actionIn(list: []const Entry, norms: []const []u8, norm: []const u8, layout: Layout) ?[]const u8 {
+    for (list, 0..) |e, i| {
+        if (e.layout.active(layout) and std.mem.eql(u8, norms[i], norm)) return e.action;
+    }
+    return null;
+}
+
+fn normsOf(a: std.mem.Allocator, list: []const Entry) ![][]u8 {
+    const out = try a.alloc([]u8, list.len);
+    for (list, 0..) |e, i| out[i] = try normalize(a, e.combo);
+    return out;
+}
+
+fn sameAction(x: ?[]const u8, y: ?[]const u8) bool {
+    if (x == null or y == null) return x == null and y == null;
+    return std.mem.eql(u8, x.?, y.?);
+}
+
 /// The `bind(..)` / `unbind(..)` lines that turn the shipped defaults into
 /// `list`: a line for every entry that is new or different, an `unbind` for
 /// every default that is gone. Entries equal to a default need no line.
+///
+/// Per key combination the two layouts are looked at one by one: when both
+/// end up with the same action one plain line says it, else a line per layout
+/// that differs from the default, with `{ layout = ... }`.
 pub fn userLines(a: std.mem.Allocator, defaults: []const u8, list: []const Entry) ![]const []const u8 {
     const def = try effective(a, defaults, "");
+    const dn = try normsOf(a, def);
+    const wn = try normsOf(a, list);
 
-    var lines: std.ArrayList([]const u8) = .empty;
+    var unbinds: std.ArrayList([]const u8) = .empty;
+    var binds_: std.ArrayList([]const u8) = .empty;
+    const layouts = [_]Layout{ .scrolling, .classic };
 
-    // Defaults that are gone.
-    for (def) |d| {
-        const dn = try normalize(a, d.combo);
-        var kept = false;
-        for (list) |e| {
-            if (std.mem.eql(u8, try normalize(a, e.combo), dn)) {
-                kept = true;
-                break;
+    // Defaults that are gone, in a layout or altogether.
+    var seen: std.ArrayList([]const u8) = .empty;
+    for (def, 0..) |d, i| {
+        const n = dn[i];
+        var dup = false;
+        for (seen.items) |x| if (std.mem.eql(u8, x, n)) {
+            dup = true;
+        };
+        if (dup) continue;
+        try seen.append(a, n);
+
+        const w_s = actionIn(list, wn, n, .scrolling);
+        const w_c = actionIn(list, wn, n, .classic);
+        const d_s = actionIn(def, dn, n, .scrolling);
+        const d_c = actionIn(def, dn, n, .classic);
+        if (w_s == null and w_c == null) {
+            try unbinds.append(a, try std.fmt.allocPrint(a, "unbind({s})", .{try lualine.quote(a, d.combo)}));
+            continue;
+        }
+        const dl = [_]?[]const u8{ d_s, d_c };
+        const wl = [_]?[]const u8{ w_s, w_c };
+        for (layouts, 0..) |l, k| {
+            if (wl[k] == null and dl[k] != null) {
+                try unbinds.append(a, try std.fmt.allocPrint(a, "unbind({s}{s})", .{ try lualine.quote(a, d.combo), scopeText(l) }));
             }
         }
-        if (!kept) try lines.append(a, try std.fmt.allocPrint(a, "unbind({s})", .{try lualine.quote(a, d.combo)}));
     }
+
     // New or changed entries.
-    for (list) |e| {
-        const en = try normalize(a, e.combo);
-        var same = false;
-        for (def) |d| {
-            if (std.mem.eql(u8, try normalize(a, d.combo), en) and std.mem.eql(u8, d.action, e.action)) {
-                same = true;
-                break;
+    var done: std.ArrayList([]const u8) = .empty;
+    for (list, 0..) |e, i| {
+        const n = wn[i];
+        var dup = false;
+        for (done.items) |x| if (std.mem.eql(u8, x, n)) {
+            dup = true;
+        };
+        if (dup) continue;
+        try done.append(a, n);
+
+        const w_s = actionIn(list, wn, n, .scrolling);
+        const w_c = actionIn(list, wn, n, .classic);
+        const d_s = actionIn(def, dn, n, .scrolling);
+        const d_c = actionIn(def, dn, n, .classic);
+        if (w_s != null and w_c != null and std.mem.eql(u8, w_s.?, w_c.?)) {
+            if (!(sameAction(w_s, d_s) and sameAction(w_c, d_c))) {
+                try binds_.append(a, try std.fmt.allocPrint(a, "bind({s}, {s})", .{ try lualine.quote(a, e.combo), try lualine.quote(a, w_s.?) }));
             }
+            continue;
         }
-        if (!same) try lines.append(a, try std.fmt.allocPrint(a, "bind({s}, {s})", .{ try lualine.quote(a, e.combo), try lualine.quote(a, e.action) }));
+        const dl = [_]?[]const u8{ d_s, d_c };
+        const wl = [_]?[]const u8{ w_s, w_c };
+        for (layouts, 0..) |l, k| {
+            const act = wl[k] orelse continue;
+            if (sameAction(act, dl[k])) continue;
+            try binds_.append(a, try std.fmt.allocPrint(a, "bind({s}, {s}{s})", .{ try lualine.quote(a, e.combo), try lualine.quote(a, act), scopeText(l) }));
+        }
     }
-    return lines.toOwnedSlice(a);
+
+    try unbinds.appendSlice(a, binds_.items);
+    return unbinds.toOwnedSlice(a);
 }
 
 /// What a `bind`/`unbind` statement means, as a string: the same key
@@ -264,14 +423,16 @@ pub fn userLines(a: std.mem.Allocator, defaults: []const u8, list: []const Entry
 /// gives the same string. null if `call` is not a bind or unbind that
 /// wlprefs can read.
 fn statementKey(a: std.mem.Allocator, call: lualine.Call) !?[]u8 {
-    if (std.mem.eql(u8, call.name, "bind") and call.n == 2) {
+    if (std.mem.eql(u8, call.name, "bind") and (call.n == 2 or call.n == 3)) {
         const combo = (try lualine.unquote(a, call.args[0])) orelse return null;
         const action = (try lualine.unquote(a, call.args[1])) orelse return null;
-        return try std.fmt.allocPrint(a, "b:{s}\x00{s}", .{ try normalize(a, combo), std.mem.trim(u8, action, " \t") });
+        const layout: Layout = if (call.n == 3) (try scopeOf(a, call.args[2])) orelse return null else .both;
+        return try std.fmt.allocPrint(a, "b:{s}\x00{s}\x00{s}", .{ try normalize(a, combo), std.mem.trim(u8, action, " \t"), layout.label() });
     }
-    if (std.mem.eql(u8, call.name, "unbind") and call.n == 1) {
+    if (std.mem.eql(u8, call.name, "unbind") and (call.n == 1 or call.n == 2)) {
         const combo = (try lualine.unquote(a, call.args[0])) orelse return null;
-        return try std.fmt.allocPrint(a, "u:{s}", .{try normalize(a, combo)});
+        const layout: Layout = if (call.n == 2) (try scopeOf(a, call.args[1])) orelse return null else .both;
+        return try std.fmt.allocPrint(a, "u:{s}\x00{s}", .{ try normalize(a, combo), layout.label() });
     }
     return null;
 }
@@ -379,14 +540,15 @@ pub fn rewriteUserLines(gpa: std.mem.Allocator, text: []const u8, lines: []const
     return out.toOwnedSlice(gpa);
 }
 
-/// Same list (same combinations with the same actions), order aside?
+/// Same list (same combinations with the same actions in the same layouts),
+/// order aside?
 pub fn sameList(a: std.mem.Allocator, x: []const Entry, y: []const Entry) !bool {
     if (x.len != y.len) return false;
     for (x) |e| {
         const en = try normalize(a, e.combo);
         var found = false;
         for (y) |f| {
-            if (std.mem.eql(u8, en, try normalize(a, f.combo)) and std.mem.eql(u8, e.action, f.action)) {
+            if (e.layout == f.layout and std.mem.eql(u8, en, try normalize(a, f.combo)) and std.mem.eql(u8, e.action, f.action)) {
                 found = true;
                 break;
             }
@@ -690,4 +852,103 @@ test "sameList ignores order and key spelling" {
     const z = [_]Entry{ .{ .combo = "Super+a", .action = "close", .user = false }, .{ .combo = "Super+b", .action = "close", .user = false } };
     try std.testing.expect(!(try sameList(a, &x, &z)));
     try std.testing.expect(!(try sameList(a, &x, x[0..1])));
+}
+
+test "scoped binds: effective follows the compositor's rule per layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const defaults =
+        \\bind("Super+h", "focus_left", { layout = "scrolling" })
+        \\bind("Super+h", "maximize_left_half", { layout = "classic" })
+        \\bind("Super+q", "close")
+    ;
+    const list = try effective(a, defaults, "");
+    try std.testing.expectEqual(@as(usize, 3), list.len);
+    try std.testing.expectEqual(Layout.scrolling, list[0].layout);
+    try std.testing.expectEqual(Layout.classic, list[1].layout);
+    try std.testing.expectEqual(Layout.both, list[2].layout);
+
+    const user =
+        \\bind("Super+q", "exit", "classic")
+        \\unbind("Super+h", { layout = "scrolling" })
+    ;
+    const e2 = try effective(a, defaults, user);
+    try std.testing.expectEqual(@as(usize, 3), e2.len);
+    try std.testing.expectEqualStrings("maximize_left_half", e2[0].action);
+    // `close` stays for the strip, `exit` is for the classic layout
+    try std.testing.expectEqualStrings("close", e2[1].action);
+    try std.testing.expectEqual(Layout.scrolling, e2[1].layout);
+    try std.testing.expectEqualStrings("exit", e2[2].action);
+    try std.testing.expectEqual(Layout.classic, e2[2].layout);
+}
+
+test "scoped binds: userLines writes one line per layout that differs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const defaults =
+        \\bind("Super+h", "focus_left", { layout = "scrolling" })
+        \\bind("Super+h", "maximize_left_half", { layout = "classic" })
+        \\bind("Super+q", "close")
+    ;
+    const unchanged = try effective(a, defaults, "");
+    try std.testing.expectEqual(@as(usize, 0), (try userLines(a, defaults, unchanged)).len);
+
+    const wanted = [_]Entry{
+        .{ .combo = "Super+h", .action = "focus_left", .user = false, .layout = .scrolling },
+        .{ .combo = "Super+q", .action = "close", .user = false, .layout = .scrolling },
+        .{ .combo = "Super+q", .action = "exit", .user = true, .layout = .classic },
+        .{ .combo = "Super+x", .action = "shell hi", .user = true },
+    };
+    const lines = try userLines(a, defaults, &wanted);
+    try std.testing.expectEqual(@as(usize, 3), lines.len);
+    try std.testing.expectEqualStrings("unbind(\"Super+h\", { layout = \"classic\" })", lines[0]);
+    try std.testing.expectEqualStrings("bind(\"Super+q\", \"exit\", { layout = \"classic\" })", lines[1]);
+    try std.testing.expectEqualStrings("bind(\"Super+x\", \"shell hi\")", lines[2]);
+
+    // The compositor's rule turns the lines back into the same list.
+    var text: std.ArrayList(u8) = .empty;
+    for (lines) |l| {
+        try text.appendSlice(a, l);
+        try text.append(a, '\n');
+    }
+    const back = try effective(a, defaults, text.items);
+    try std.testing.expect(try sameList(a, back, &wanted));
+}
+
+test "scoped binds: a key given the same action in both layouts is one plain line" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const defaults =
+        \\bind("Super+h", "focus_left", { layout = "scrolling" })
+    ;
+    const wanted = [_]Entry{
+        .{ .combo = "Super+h", .action = "close", .user = true, .layout = .scrolling },
+        .{ .combo = "Super+h", .action = "close", .user = true, .layout = .classic },
+    };
+    const lines = try userLines(a, defaults, &wanted);
+    try std.testing.expectEqual(@as(usize, 1), lines.len);
+    try std.testing.expectEqualStrings("bind(\"Super+h\", \"close\")", lines[0]);
+}
+
+test "scoped binds are plain lines for the list and for rewriteUserLines" {
+    const gpa = std.testing.allocator;
+    const text =
+        \\-- mine
+        \\bind("Super+x", "close", { layout = "classic" })
+        \\unbind("Super+y", { layout = "scrolling" })
+        \\bind("Super+z", "close", { layout = pick() })
+        \\
+    ;
+    // the first two are readable, the third one counts as computed
+    try std.testing.expectEqual(@as(usize, 1), computedBindLines(text));
+
+    // Wanting exactly the first line: the unbind goes, the bind stays as it is.
+    const out = try rewriteUserLines(gpa, text, &.{"bind(\"Super+x\", \"close\", { layout = \"classic\" })"});
+    defer gpa.free(out);
+    try std.testing.expect(std.mem.indexOf(u8, out, "bind(\"Super+x\", \"close\", { layout = \"classic\" })\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "unbind") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "pick()") != null);
 }

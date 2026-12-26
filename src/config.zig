@@ -84,9 +84,42 @@ const backend = @import("backend.zig");
 
 pub const Modifiers = backend.Modifiers;
 
+/// In which window layout a bind is active (`bind(keys, cmd, { layout = "classic" })`).
+pub const BindLayout = enum {
+    /// In every layout (what `bind(keys, cmd)` makes).
+    both,
+    /// Only with `window_layout = "scrolling"`.
+    scrolling,
+    /// Only with `window_layout = "classic"`.
+    classic,
+
+    pub fn active(b: BindLayout, layout: WindowLayout) bool {
+        return switch (b) {
+            .both => true,
+            .scrolling => layout == .scrolling,
+            .classic => layout == .classic,
+        };
+    }
+
+    /// Do two binds on the same key collide (are they ever active together)?
+    pub fn overlaps(a: BindLayout, b: BindLayout) bool {
+        return a == .both or b == .both or a == b;
+    }
+
+    /// The layout a `both` bind keeps when `self` is taken from it.
+    fn rest(taken: BindLayout) BindLayout {
+        return switch (taken) {
+            .classic => .scrolling,
+            .scrolling => .classic,
+            .both => .both,
+        };
+    }
+};
+
 pub const Bind = struct {
     mods: Modifiers,
     keysym: u32,
+    layout: BindLayout = .both,
     /// Raw command text, e.g. "focus_left" or "workspace 2". Parsed by
     /// action.parse() so config.zig stays independent of action.zig.
     command: []const u8,
@@ -1003,16 +1036,52 @@ fn copyThemeEntry(ctx: *Ctx, origin: []const u8) void {
 // problem is a warning with the script's file and line, and the call is a
 // no-op.
 
+const bind_option_keys = [_][]const u8{"layout"};
+
+/// The optional last argument of `bind` / `unbind`: `{ layout = "classic" }`
+/// (or just `"classic"`): `"scrolling"`, `"classic"` or `"both"` (the default).
+/// null after a warning: a bind with a scope that cannot be read must not
+/// silently become a bind for every layout.
+fn readBindScope(ctx: *Ctx, idx: i32, what: []const u8) ?BindLayout {
+    const L = ctx.L;
+    const t = lua.typeOf(L, idx);
+    if (t == lua.T_NONE or t == lua.T_NIL) return .both;
+    if (t == lua.T_TABLE) {
+        warnUnknownKeys(ctx, idx, &bind_option_keys, what);
+        lua.rawGetString(L, idx, "layout");
+        defer lua.pop(L, 1);
+        if (lua.typeOf(L, -1) == lua.T_NIL) return .both;
+        const name = lua.toSlice(L, -1) orelse {
+            ctx.warnAt("{s}: `layout` is \"scrolling\", \"classic\" or \"both\"", .{what});
+            return null;
+        };
+        return std.meta.stringToEnum(BindLayout, name) orelse {
+            ctx.warnAt("{s}: `layout = \"{s}\"` is not \"scrolling\", \"classic\" or \"both\"", .{ what, name });
+            return null;
+        };
+    }
+    if (t == lua.T_STRING) {
+        const name = lua.toSlice(L, idx) orelse return .both;
+        return std.meta.stringToEnum(BindLayout, name) orelse {
+            ctx.warnAt("{s}: `{s}` is not \"scrolling\", \"classic\" or \"both\"", .{ what, name });
+            return null;
+        };
+    }
+    ctx.warnAt("{s}: the last argument is a table like {{ layout = \"classic\" }}", .{what});
+    return null;
+}
+
 fn cBind(L: *lua.State) i32 {
     const ctx = active orelse return 0;
     const combo = lua.toSlice(L, 1);
-    if (combo != null and lua.typeOf(L, 2) == lua.T_FUNCTION) return bindFunction(ctx, combo.?);
+    const scope = readBindScope(ctx, 3, "bind()") orelse return 0;
+    if (combo != null and lua.typeOf(L, 2) == lua.T_FUNCTION) return bindFunction(ctx, combo.?, scope);
     const command = lua.toSlice(L, 2);
     if (combo == null or command == null) {
-        ctx.warnAt("bind() takes a key and a command: bind(\"Super+q\", \"close\") or bind(\"Super+q\", function() ... end)", .{});
+        ctx.warnAt("bind() takes a key and a command: bind(\"Super+q\", \"close\") or bind(\"Super+q\", function() ... end), and a table like {{ layout = \"classic\" }} for one layout only", .{});
         return 0;
     }
-    addBind(ctx.a, ctx.binds, combo.?, command.?) catch |err| switch (err) {
+    addBind(ctx.a, ctx.binds, combo.?, command.?, scope) catch |err| switch (err) {
         error.OutOfMemory => ctx.oom = true,
         error.Invalid => ctx.warnAt("bad bind: `{s}`, `{s}`", .{ combo.?, command.? }),
     };
@@ -1021,20 +1090,20 @@ fn cBind(L: *lua.State) i32 {
 
 /// `bind(combo, function)`: the function is kept in the registry and the
 /// bind's command text is `lua N` (N = its reference), see `callLua`.
-fn bindFunction(ctx: *Ctx, combo: []const u8) i32 {
+fn bindFunction(ctx: *Ctx, combo: []const u8, scope: BindLayout) i32 {
     const L = ctx.L;
     // Check the key first, so a bad one does not leave a reference behind.
     var probe: std.ArrayList(Bind) = .empty;
     var buf: [256]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
-    addBind(fba.allocator(), &probe, combo, "x") catch {
+    addBind(fba.allocator(), &probe, combo, "x", .both) catch {
         ctx.warnAt("bad bind: `{s}` is not a key combination", .{combo});
         return 0;
     };
     lua.pushValue(L, 2);
     const ref = lua.makeRef(L);
     const text = ctx.print("lua {d}", .{ref}) orelse return 0;
-    addBind(ctx.a, ctx.binds, combo, text) catch |err| switch (err) {
+    addBind(ctx.a, ctx.binds, combo, text, scope) catch |err| switch (err) {
         error.OutOfMemory => ctx.oom = true,
         error.Invalid => ctx.warnAt("bad bind: `{s}`", .{combo}),
     };
@@ -1379,10 +1448,11 @@ fn luaCommand(L: *lua.State, comptime prefix: []const u8) i32 {
 fn cUnbind(L: *lua.State) i32 {
     const ctx = active orelse return 0;
     const combo = lua.toSlice(L, 1) orelse {
-        ctx.warnAt("unbind() takes one string: unbind(\"Super+q\")", .{});
+        ctx.warnAt("unbind() takes a key: unbind(\"Super+q\"), or unbind(\"Super+q\", {{ layout = \"classic\" }}) for one layout only", .{});
         return 0;
     };
-    removeBind(ctx.binds, combo) catch ctx.warnAt("bad key combination for unbind: `{s}`", .{combo});
+    const scope = readBindScope(ctx, 2, "unbind()") orelse return 0;
+    removeBind(ctx.binds, combo, scope) catch ctx.warnAt("bad key combination for unbind: `{s}`", .{combo});
     return 0;
 }
 
@@ -2159,6 +2229,7 @@ fn addBind(
     binds: *std.ArrayList(Bind),
     combo_text: []const u8,
     command_text: []const u8,
+    layout: BindLayout,
 ) error{ Invalid, OutOfMemory }!void {
     const combo = std.mem.trim(u8, combo_text, " \t");
     const command = std.mem.trim(u8, command_text, " \t");
@@ -2166,28 +2237,37 @@ fn addBind(
 
     const parsed = parseCombo(a, combo) orelse return error.Invalid;
 
-    // A later bind for the same combo replaces the earlier one.
-    removeBindExact(binds, parsed.mods, parsed.keysym);
+    // A later bind for the same combo replaces the earlier one (in the layouts
+    // both are active in: a `classic` bind leaves a `scrolling` one alone).
+    removeBindExact(binds, parsed.mods, parsed.keysym, layout);
     try binds.append(a, .{
         .mods = parsed.mods,
         .keysym = parsed.keysym,
+        .layout = layout,
         .command = try a.dupe(u8, command),
     });
 }
 
-fn removeBind(binds: *std.ArrayList(Bind), combo_text: []const u8) error{Invalid}!void {
+fn removeBind(binds: *std.ArrayList(Bind), combo_text: []const u8, layout: BindLayout) error{Invalid}!void {
     var buf: [256]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const parsed = parseCombo(fba.allocator(), combo_text) orelse return error.Invalid;
-    removeBindExact(binds, parsed.mods, parsed.keysym);
+    removeBindExact(binds, parsed.mods, parsed.keysym, layout);
 }
 
-fn removeBindExact(binds: *std.ArrayList(Bind), mods: Modifiers, keysym: u32) void {
+/// Take `layout` away from the binds on this key: a bind that is active only
+/// there goes; one for every layout stays for the other one.
+fn removeBindExact(binds: *std.ArrayList(Bind), mods: Modifiers, keysym: u32, layout: BindLayout) void {
     var i: usize = 0;
     while (i < binds.items.len) {
-        const b = binds.items[i];
-        if (b.keysym == keysym and modsBits(b.mods) == modsBits(mods)) {
-            _ = binds.orderedRemove(i);
+        const b = &binds.items[i];
+        if (b.keysym == keysym and modsBits(b.mods) == modsBits(mods) and b.layout.overlaps(layout)) {
+            if (b.layout == .both and layout != .both) {
+                b.layout = layout.rest();
+                i += 1;
+            } else {
+                _ = binds.orderedRemove(i);
+            }
         } else i += 1;
     }
 }
@@ -2626,6 +2706,51 @@ test "bad binds are warnings and change nothing" {
     , &cfg, &binds, "<test>");
     try std.testing.expectEqual(@as(usize, 0), binds.items.len);
     try std.testing.expectEqual(@as(u32, 5), cfg.parse_warnings);
+}
+
+test "bind() and unbind() can be limited to a window layout" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cfg: Config = .{ .arena = .init(std.testing.allocator) };
+    defer cfg.deinit();
+    var binds: std.ArrayList(Bind) = .empty;
+    try parse(arena.allocator(),
+        \\bind("Super+h", "focus_left")
+        \\bind("Super+h", "maximize_left_half", { layout = "classic" })  -- takes classic from the first one
+        \\bind("Super+j", "focus_down", { layout = "scrolling" })
+        \\bind("Super+j", "shade_window", "classic")                      -- the name alone is enough
+        \\bind("Super+k", "close")
+        \\unbind("Super+k", { layout = "classic" })                       -- close stays in the strip
+        \\bind("Super+l", "focus_right")
+        \\unbind("Super+l")                                               -- every layout
+    , &cfg, &binds, "<test>");
+    try std.testing.expectEqual(@as(u32, 0), cfg.parse_warnings);
+    try std.testing.expectEqual(@as(usize, 5), binds.items.len);
+    try std.testing.expectEqualStrings("focus_left", binds.items[0].command);
+    try std.testing.expectEqual(BindLayout.scrolling, binds.items[0].layout);
+    try std.testing.expectEqualStrings("maximize_left_half", binds.items[1].command);
+    try std.testing.expectEqual(BindLayout.classic, binds.items[1].layout);
+    try std.testing.expectEqual(BindLayout.scrolling, binds.items[2].layout);
+    try std.testing.expectEqual(BindLayout.classic, binds.items[3].layout);
+    try std.testing.expectEqualStrings("close", binds.items[4].command);
+    try std.testing.expectEqual(BindLayout.scrolling, binds.items[4].layout);
+}
+
+test "a bind with a layout that does not exist is a warning and no bind" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var cfg: Config = .{ .arena = .init(std.testing.allocator) };
+    defer cfg.deinit();
+    var binds: std.ArrayList(Bind) = .empty;
+    try parse(arena.allocator(),
+        \\bind("Super+m", "close", { layout = "tiled" })
+        \\bind("Super+n", "close", { lyout = "classic" })
+        \\bind("Super+o", "close", 5)
+    , &cfg, &binds, "<test>");
+    // The misspelt key is a warning, the bind itself is for every layout.
+    try std.testing.expectEqual(@as(u32, 3), cfg.parse_warnings);
+    try std.testing.expectEqual(@as(usize, 1), binds.items.len);
+    try std.testing.expectEqual(BindLayout.both, binds.items[0].layout);
 }
 
 test "the script can compute and read the environment" {

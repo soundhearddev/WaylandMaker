@@ -1014,6 +1014,19 @@ test "wlprefs defaults are the compositor's defaults" {
     try std.testing.expectEqual(cfg.border_focused, d.border_focused);
     try std.testing.expectEqual(cfg.workspace_count, d.workspace_count);
     try std.testing.expectEqual(cfg.drag_threshold, d.drag_threshold);
+    try std.testing.expectEqualStrings(@tagName(cfg.window_layout), @tagName(d.window_layout));
+    try std.testing.expectEqualStrings(@tagName(cfg.window_placement), @tagName(d.window_placement));
+    try std.testing.expectEqual(cfg.classic_border, d.classic_border);
+    try std.testing.expectEqual(cfg.grab_margin, d.grab_margin);
+    try std.testing.expectEqual(cfg.titlebar, d.titlebar);
+    try std.testing.expectEqual(cfg.resizebar, d.resizebar);
+    try std.testing.expectEqualStrings(@tagName(cfg.title_justify), @tagName(d.title_justify));
+    try std.testing.expectEqual(cfg.title_clearance, d.title_clearance);
+    try std.testing.expectEqual(cfg.title_min_height, d.title_min_height);
+    try std.testing.expectEqual(cfg.title_max_height, d.title_max_height);
+    try std.testing.expectEqual(cfg.title_focused_back, d.title_focused_back);
+    try std.testing.expectEqual(cfg.title_unfocused_back, d.title_unfocused_back);
+    try std.testing.expectEqualStrings(cfg.font_window_title, d.font_window_title.get());
     try std.testing.expectEqual(cfg.dock_enabled, d.dock_enabled);
     try std.testing.expectEqual(cfg.dock_on_top, d.dock_on_top);
     try std.testing.expectEqual(cfg.clip_enabled, d.clip_enabled);
@@ -1083,6 +1096,24 @@ test "everything wlprefs writes is read back by the compositor with the same val
     s.font_menu_title.set("Sans Bold 11");
     s.font_menu.set("Sans 11");
     s.font_dock.set("Sans 9");
+    s.window_layout = .scrolling;
+    s.window_placement = .smart;
+    s.classic_border = true;
+    s.grab_margin = 11;
+    s.titlebar = false;
+    s.resizebar = false;
+    s.title_justify = .left;
+    s.title_clearance = 3;
+    s.title_min_height = 20;
+    s.title_max_height = 44;
+    s.title_focused_back = 0x101112;
+    s.title_focused_text = 0x131415;
+    s.title_pfocused_back = 0x161718;
+    s.title_pfocused_text = 0x191a1b;
+    s.title_unfocused_back = 0x1c1d1e;
+    s.title_unfocused_text = 0x1f2021;
+    s.resizebar_back = 0x222324;
+    s.font_window_title.set("Sans Bold 10");
 
     // Every key is covered by this test: if a key is added to wlprefs, it
     // must be given a different value above.
@@ -1135,6 +1166,24 @@ test "everything wlprefs writes is read back by the compositor with the same val
     try std.testing.expect(!cfg.clip_on_top);
     try std.testing.expect(cfg.clip_collapsed);
     try std.testing.expectEqual(@as(?u32, 1), cfg.bind_layout);
+    try std.testing.expectEqual(config.WindowLayout.scrolling, cfg.window_layout);
+    try std.testing.expectEqual(config.WindowPlacement.smart, cfg.window_placement);
+    try std.testing.expect(cfg.classic_border);
+    try std.testing.expectEqual(@as(i32, 11), cfg.grab_margin);
+    try std.testing.expect(!cfg.titlebar);
+    try std.testing.expect(!cfg.resizebar);
+    try std.testing.expectEqual(config.TitleJustify.left, cfg.title_justify);
+    try std.testing.expectEqual(@as(i32, 3), cfg.title_clearance);
+    try std.testing.expectEqual(@as(i32, 20), cfg.title_min_height);
+    try std.testing.expectEqual(@as(i32, 44), cfg.title_max_height);
+    try std.testing.expectEqual(@as(u32, 0x101112), cfg.title_focused_back);
+    try std.testing.expectEqual(@as(u32, 0x131415), cfg.title_focused_text);
+    try std.testing.expectEqual(@as(u32, 0x161718), cfg.title_pfocused_back);
+    try std.testing.expectEqual(@as(u32, 0x191a1b), cfg.title_pfocused_text);
+    try std.testing.expectEqual(@as(u32, 0x1c1d1e), cfg.title_unfocused_back);
+    try std.testing.expectEqual(@as(u32, 0x1f2021), cfg.title_unfocused_text);
+    try std.testing.expectEqual(@as(u32, 0x222324), cfg.resizebar_back);
+    try std.testing.expectEqualStrings("Sans Bold 10", cfg.font_window_title);
     // `theme` needs an Includer to do anything; here it is only a line that
     // must not stop the parse.
     try std.testing.expect(std.mem.indexOf(u8, text, "theme(\"nord\")\n") != null);

@@ -101,7 +101,12 @@ fn showBinds(io: std.Io, gpa: std.mem.Allocator) !void {
         var combo: [96]u8 = undefined;
         var cw: std.Io.Writer = .fixed(&combo);
         keys.writeCombo(&cw, b.mods, b.keysym) catch {};
-        try w.print("{s:<30} {s}\n", .{ cw.buffered(), b.command });
+        const only: []const u8 = switch (b.layout) {
+            .both => "",
+            .scrolling => "   [scrolling layout]",
+            .classic => "   [classic layout]",
+        };
+        try w.print("{s:<30} {s}{s}\n", .{ cw.buffered(), b.command, only });
     }
     try w.flush();
 }

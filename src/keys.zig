@@ -80,12 +80,32 @@ pub fn candidates(
 
 /// Index into `binds` of the first bind this press triggers.
 pub fn find(binds: []const config.Bind, mods: u32, syms: []const u32) ?usize {
+    return findFor(binds, mods, syms, null);
+}
+
+/// `find`, but only among the binds that are active in `layout` (a bind can be
+/// limited to one window layout: `bind(keys, cmd, { layout = "classic" })`).
+/// null: every bind counts.
+pub fn findFor(binds: []const config.Bind, mods: u32, syms: []const u32, layout: ?config.WindowLayout) ?usize {
     const held = normalize(mods);
     for (binds, 0..) |b, i| {
+        if (layout) |l| if (!b.layout.active(l)) continue;
         if (normalize(config.modsBits(b.mods)) != held) continue;
         for (syms) |s| if (s == b.keysym) return i;
     }
     return null;
+}
+
+test "binds limited to a layout only fire in it" {
+    const q = 0x71;
+    const logo: u32 = 1 << 6;
+    const binds = [_]config.Bind{
+        .{ .mods = .{ .mod4 = true }, .keysym = q, .layout = .scrolling, .command = "a" },
+        .{ .mods = .{ .mod4 = true }, .keysym = q, .layout = .classic, .command = "b" },
+    };
+    try testing.expectEqual(@as(?usize, 0), findFor(&binds, logo, &.{q}, .scrolling));
+    try testing.expectEqual(@as(?usize, 1), findFor(&binds, logo, &.{q}, .classic));
+    try testing.expectEqual(@as(?usize, 0), findFor(&binds, logo, &.{q}, null));
 }
 
 /// Does holding the key of this bind fire the command again? Moving around,

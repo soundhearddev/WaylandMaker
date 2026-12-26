@@ -37,6 +37,21 @@ pub const default_config_text = @embedFile("default_config.lua");
 
 pub const CenterMode = enum { on_overflow, always, never };
 pub const NewWindowMode = enum { new_column, stack };
+/// `window_layout`: every window floats (like Window Maker), or the strip of columns.
+pub const WindowLayout = enum { scrolling, classic };
+/// `window_placement` (the classic layout; Window Maker's WindowPlacement without `manual`).
+pub const WindowPlacement = enum { auto, smart, cascade, random, center };
+pub const TitleJustify = enum { left, center, right };
+
+/// The colour keys (`#rrggbb` in the file, a number here).
+pub const colour_keys = .{
+    "border_focused",       "border_unfocused",     "border_floating",
+    "title_focused_back",   "title_focused_text",   "title_pfocused_back",
+    "title_pfocused_text",  "title_unfocused_back", "title_unfocused_text",
+    "resizebar_back",
+};
+/// The font keys (Pango descriptions).
+pub const font_keys = .{ "font_menu_title", "font_menu", "font_dock", "font_window_title" };
 /// Allowed `dock_size` (the same range as config.zig).
 pub const min_dock_size: i32 = 16;
 pub const max_dock_size: i32 = 256;
@@ -208,6 +223,27 @@ pub const Settings = struct {
     center_focused_column: CenterMode = .on_overflow,
     new_window: NewWindowMode = .new_column,
     focus_new_windows: bool = true,
+    window_layout: WindowLayout = .classic,
+    window_placement: WindowPlacement = .auto,
+    classic_border: bool = false,
+    /// Pixels beside a title bar or resize bar that still grab it.
+    grab_margin: i32 = 6,
+
+    // ---- Window Maker's window frame
+    titlebar: bool = true,
+    resizebar: bool = true,
+    title_justify: TitleJustify = .center,
+    title_clearance: i32 = 0,
+    title_min_height: i32 = 0,
+    title_max_height: i32 = 10000,
+    title_focused_back: u32 = 0x000000,
+    title_focused_text: u32 = 0xffffff,
+    title_pfocused_back: u32 = 0x666666,
+    title_pfocused_text: u32 = 0xffffff,
+    title_unfocused_back: u32 = 0xaaaaaa,
+    title_unfocused_text: u32 = 0x000000,
+    resizebar_back: u32 = 0xaaaaaa,
+    font_window_title: Text = .{},
 
     // ---- fonts (Pango descriptions)
     font_menu_title: Text = .{},
@@ -427,7 +463,7 @@ pub fn apply(s: *Settings, key: []const u8, value: []const u8) void {
         if (v >= min_dock_size and v <= max_dock_size) s.dock_size = v;
         return;
     }
-    inline for (.{ "gap", "outer_gap", "border_width", "min_window_size", "drag_threshold", "dock_offset" }) |name| {
+    inline for (.{ "gap", "outer_gap", "border_width", "min_window_size", "drag_threshold", "dock_offset", "grab_margin", "title_clearance", "title_min_height", "title_max_height" }) |name| {
         if (eql(u8, key, name)) {
             const v = std.fmt.parseInt(i32, value, 10) catch return;
             if (v >= 0) @field(s, name) = v;
@@ -441,7 +477,7 @@ pub fn apply(s: *Settings, key: []const u8, value: []const u8) void {
             return;
         }
     }
-    inline for (.{ "border_focused", "border_unfocused", "border_floating" }) |name| {
+    inline for (colour_keys) |name| {
         if (eql(u8, key, name)) {
             if (parseColour(value)) |c| @field(s, name) = c;
             return;
@@ -461,7 +497,7 @@ pub fn apply(s: *Settings, key: []const u8, value: []const u8) void {
         }
     }
 
-    inline for (.{ "font_menu_title", "font_menu", "font_dock" }) |name| {
+    inline for (font_keys) |name| {
         if (eql(u8, key, name)) {
             // The compositor refuses an invalid font and keeps the old one.
             if (validFont(value)) @field(s, name).set(value);
@@ -480,6 +516,12 @@ pub fn apply(s: *Settings, key: []const u8, value: []const u8) void {
         if (std.meta.stringToEnum(CenterMode, value)) |m| s.center_focused_column = m;
     } else if (eql(u8, key, "new_window")) {
         if (std.meta.stringToEnum(NewWindowMode, value)) |m| s.new_window = m;
+    } else if (eql(u8, key, "window_layout")) {
+        if (std.meta.stringToEnum(WindowLayout, value)) |m| s.window_layout = m;
+    } else if (eql(u8, key, "window_placement")) {
+        if (std.meta.stringToEnum(WindowPlacement, value)) |m| s.window_placement = m;
+    } else if (eql(u8, key, "title_justify")) {
+        if (std.meta.stringToEnum(TitleJustify, value)) |m| s.title_justify = m;
     } else if (eql(u8, key, "bind_layout")) {
         if (eql(u8, value, "current") or eql(u8, value, "active")) {
             s.bind_layout = -1;
@@ -509,12 +551,14 @@ const bool_keys = .{
     "dock_enabled",           "dock_on_top",          "dock_reserve_space", "clip_enabled",
     "clip_on_top",            "clip_collapsed",       "focus_new_windows",  "workspace_wrap",
     "clip_scroll_workspaces", "dock_auto_raise",      "dock_single_click",  "dock_save_state",
-    "clip_auto_collapse",     "clip_auto_raise",      "animations",
+    "clip_auto_collapse",     "clip_auto_raise",      "animations",         "classic_border",
+    "titlebar",               "resizebar",
 };
 
 const number_keys = .{
     "gap",       "outer_gap",            "border_width", "min_window_size", "drag_threshold",  "dock_offset",
-    "dock_size", "default_column_width", "width_step",   "floating_size",   "workspace_count",
+    "dock_size", "default_column_width", "width_step",   "floating_size",   "workspace_count", "grab_margin",
+    "title_clearance", "title_min_height", "title_max_height",
 };
 
 /// One line of the file that carries a setting.
@@ -599,13 +643,13 @@ fn kindAllowed(key: []const u8, k: Kind) bool {
     const eql = std.mem.eql;
     inline for (number_keys) |n| if (eql(u8, key, n)) return k == .number;
     inline for (bool_keys) |n| if (eql(u8, key, n)) return k == .boolean;
-    inline for (.{ "border_focused", "border_unfocused", "border_floating", "bind_layout" }) |n| {
+    inline for (colour_keys ++ .{"bind_layout"}) |n| {
         if (eql(u8, key, n)) return k == .number or k == .string;
     }
     inline for (.{ "terminal", "launcher", "browser" }) |n| {
         if (eql(u8, key, n)) return k == .string or k == .table;
     }
-    inline for (.{ "font_menu_title", "font_menu", "font_dock", "theme", "center_focused_column", "new_window", "dock_edge", "clip_corner", "menu_submenu_align" }) |n| {
+    inline for (font_keys ++ .{ "theme", "center_focused_column", "new_window", "dock_edge", "clip_corner", "menu_submenu_align", "window_layout", "window_placement", "title_justify" }) |n| {
         if (eql(u8, key, n)) return k == .string;
     }
     inline for (.{ "width_presets", "workspace_names" }) |n| {
@@ -675,6 +719,7 @@ pub fn problem(s: *const Settings, storage: *[96]u8) ?Problem {
         .{ "font_menu_title", "Menu title font", &s.font_menu_title },
         .{ "font_menu", "Menu font", &s.font_menu },
         .{ "font_dock", "Clip font", &s.font_dock },
+        .{ "font_window_title", "Window title font", &s.font_window_title },
     }) |f| {
         if (!validFont(std.mem.trim(u8, f[2].get(), " \t"))) {
             return .{ .key = f[0], .message = std.fmt.bufPrint(storage, "{s}: e.g. \"Sans 10\" (1-63 characters)", .{f[1]}) catch "invalid font" };
@@ -703,13 +748,13 @@ pub fn problem(s: *const Settings, storage: *[96]u8) ?Problem {
 pub fn format(s: *const Settings, key: []const u8, out: []u8) ?[]const u8 {
     const eql = std.mem.eql;
 
-    inline for (.{ "gap", "outer_gap", "border_width", "min_window_size", "drag_threshold", "dock_offset", "dock_size" }) |name| {
+    inline for (.{ "gap", "outer_gap", "border_width", "min_window_size", "drag_threshold", "dock_offset", "dock_size", "grab_margin", "title_clearance", "title_min_height", "title_max_height" }) |name| {
         if (eql(u8, key, name)) return std.fmt.bufPrint(out, "{d}", .{@field(s, name)}) catch null;
     }
     inline for (.{ "default_column_width", "width_step", "floating_size" }) |name| {
         if (eql(u8, key, name)) return std.fmt.bufPrint(out, "{d:.3}", .{@field(s, name)}) catch null;
     }
-    inline for (.{ "border_focused", "border_unfocused", "border_floating" }) |name| {
+    inline for (colour_keys) |name| {
         if (eql(u8, key, name)) return std.fmt.bufPrint(out, "{x:0>6}", .{@field(s, name)}) catch null;
     }
     inline for (bool_keys) |name| {
@@ -718,7 +763,7 @@ pub fn format(s: *const Settings, key: []const u8, out: []u8) ?[]const u8 {
     inline for (.{ "terminal", "launcher", "browser" }) |name| {
         if (eql(u8, key, name)) return std.mem.trim(u8, @field(s, name).get(), " \t");
     }
-    inline for (.{ "font_menu_title", "font_menu", "font_dock" }) |name| {
+    inline for (font_keys) |name| {
         if (eql(u8, key, name)) return std.mem.trim(u8, @field(s, name).get(), " \t");
     }
     if (eql(u8, key, "menu_submenu_align")) return @tagName(s.menu_submenu_align);
@@ -727,6 +772,9 @@ pub fn format(s: *const Settings, key: []const u8, out: []u8) ?[]const u8 {
     if (eql(u8, key, "workspace_count")) return std.fmt.bufPrint(out, "{d}", .{s.workspace_count}) catch null;
     if (eql(u8, key, "center_focused_column")) return @tagName(s.center_focused_column);
     if (eql(u8, key, "new_window")) return @tagName(s.new_window);
+    if (eql(u8, key, "window_layout")) return @tagName(s.window_layout);
+    if (eql(u8, key, "window_placement")) return @tagName(s.window_placement);
+    if (eql(u8, key, "title_justify")) return @tagName(s.title_justify);
     if (eql(u8, key, "bind_layout")) {
         if (s.bind_layout < 0) return "current";
         return std.fmt.bufPrint(out, "{d}", .{s.bind_layout}) catch null;
@@ -752,6 +800,11 @@ pub const keys = [_][]const u8{
     "focus_new_windows",   "workspace_wrap",       "clip_scroll_workspaces", "dock_auto_raise",
     "dock_single_click",   "dock_save_state",      "clip_auto_collapse",     "clip_auto_raise",
     "font_menu_title",     "font_menu",            "font_dock",              "animations",
+    "window_layout",       "window_placement",     "classic_border",         "grab_margin",
+    "titlebar",            "resizebar",            "title_justify",          "title_clearance",
+    "title_min_height",    "title_max_height",     "title_focused_back",     "title_focused_text",
+    "title_pfocused_back", "title_pfocused_text",  "title_unfocused_back",   "title_unfocused_text",
+    "resizebar_back",      "font_window_title",
 };
 
 pub fn keyIndex(key: []const u8) ?usize {
@@ -955,9 +1008,8 @@ fn isRemovable(name: []const u8) bool {
 }
 
 fn isColourKey(name: []const u8) bool {
-    return std.mem.eql(u8, name, "border_focused") or
-        std.mem.eql(u8, name, "border_unfocused") or
-        std.mem.eql(u8, name, "border_floating");
+    inline for (colour_keys) |k| if (std.mem.eql(u8, name, k)) return true;
+    return false;
 }
 
 /// After a save: `base` is now what the file says (`new_base`). Everything
@@ -1006,7 +1058,7 @@ test "the struct's own defaults agree with the shipped file (except the text fie
         if (std.mem.eql(u8, k, "terminal") or std.mem.eql(u8, k, "launcher") or
             std.mem.eql(u8, k, "browser") or std.mem.eql(u8, k, "width_presets") or
             std.mem.eql(u8, k, "font_menu_title") or std.mem.eql(u8, k, "font_menu") or
-            std.mem.eql(u8, k, "font_dock")) continue;
+            std.mem.eql(u8, k, "font_dock") or std.mem.eql(u8, k, "font_window_title")) continue;
         if (!sameValue(&from_file, &plain, k)) {
             std.debug.print("default differs for `{s}`\n", .{k});
             return error.DefaultsDiverged;

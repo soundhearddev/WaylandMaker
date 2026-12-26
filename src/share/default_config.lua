@@ -325,60 +325,64 @@ bind("Super+Shift+r", "reload_config")   -- re-read config.lua (same as pkill -H
 bind("Menu", "menu_root")                      -- the root menu at the pointer (right click on the desktop)
 -- bind("Super+Ctrl+l", "blank_screen")  -- switch the screens off now (input wakes them; see blank_after)
 bind("Super+Menu", "menu_windows")              -- the window list (middle click on the desktop)
-bind("Super+t", "toggle_floating")
+bind("Super+t", "toggle_floating", { layout = "scrolling" })
 bind("Super+f", "toggle_fullscreen")
-bind("Super+d", "maximize_column")   -- fills the work area, others are pushed aside
-bind("Super+Shift+f", "maximize_column")
--- Window Maker's maximizing of a floating window (classic layout); a title bar's right click has the same in a menu.
--- All of them are Window Maker's keys without a default there too. The same key again goes back.
--- bind("Super+Alt+Up",    "maximize_window")        -- the column of a tiled window
--- bind("Super+Alt+v",     "maximize_vertical")
--- bind("Super+Alt+h",     "maximize_horizontal")
--- bind("Super+Alt+Left",  "maximize_left_half")
--- bind("Super+Alt+Right", "maximize_right_half")
--- bind("Super+Alt+k",     "maximize_top_half")
--- bind("Super+Alt+j",     "maximize_bottom_half")
--- bind("Super+Alt+y", "maximize_top_left")   bind("Super+Alt+u", "maximize_top_right")
--- bind("Super+Alt+b", "maximize_bottom_left") bind("Super+Alt+n", "maximize_bottom_right")
--- bind("Super+Alt+s",     "shade_window")           -- roll up to the title bar
+bind("Super+d", "maximize_column", { layout = "scrolling" })   -- fills the work area, others are pushed aside
+bind("Super+Shift+f", "maximize_column", { layout = "scrolling" })
+-- Which layout a key is for: `bind(keys, command, { layout = "scrolling" })` is only active with
+-- window_layout = "scrolling", `{ layout = "classic" }` only with "classic"; without the table it is
+-- active in both. The same key can be bound once per layout. (`unbind(keys, { layout = ... })` takes
+-- one layout away.) Everything that moves columns is for the scrolling layout; Window Maker's
+-- maximizing and shading is for the classic one, on the arrow keys the strip uses for focus.
+bind("Super+Up", "maximize_window", { layout = "classic" })          -- the whole work area; the same key again: back
+bind("Super+Left", "maximize_left_half", { layout = "classic" })
+bind("Super+Right", "maximize_right_half", { layout = "classic" })
+bind("Super+Down", "maximize_bottom_half", { layout = "classic" })
+bind("Super+Shift+Up", "maximize_top_half", { layout = "classic" })
+bind("Super+Shift+Down", "maximize_vertical", { layout = "classic" })
+bind("Super+Shift+Left", "maximize_horizontal", { layout = "classic" })
+bind("Super+s", "shade_window", { layout = "classic" })              -- roll up to the title bar
+-- More of Window Maker's "other maximization" (none is bound in Window Maker itself):
+-- bind("Super+Ctrl+y", "maximize_top_left", { layout = "classic" })     bind("Super+Ctrl+u", "maximize_top_right", { layout = "classic" })
+-- bind("Super+Ctrl+i", "maximize_bottom_left", { layout = "classic" })  bind("Super+Ctrl+o", "maximize_bottom_right", { layout = "classic" })
 
 -- focus
-bind("Super+h", "focus_left")
-bind("Super+l", "focus_right")
-bind("Super+j", "focus_down")
-bind("Super+k", "focus_up")
-bind("Super+Left", "focus_left")
-bind("Super+Right", "focus_right")
-bind("Super+Down", "focus_down")
-bind("Super+Up", "focus_up")
-bind("Super+Home", "focus_first_column")
-bind("Super+End", "focus_last_column")
+bind("Super+h", "focus_left", { layout = "scrolling" })
+bind("Super+l", "focus_right", { layout = "scrolling" })
+bind("Super+j", "focus_down", { layout = "scrolling" })
+bind("Super+k", "focus_up", { layout = "scrolling" })
+bind("Super+Left", "focus_left", { layout = "scrolling" })
+bind("Super+Right", "focus_right", { layout = "scrolling" })
+bind("Super+Down", "focus_down", { layout = "scrolling" })
+bind("Super+Up", "focus_up", { layout = "scrolling" })
+bind("Super+Home", "focus_first_column", { layout = "scrolling" })
+bind("Super+End", "focus_last_column", { layout = "scrolling" })
 bind("Super+Tab", "focus_previous")
-bind("Super+space", "focus_toggle_floating")
+bind("Super+space", "focus_toggle_floating", { layout = "scrolling" })
 
 -- move
-bind("Super+Shift+h", "move_column_left")
-bind("Super+Shift+l", "move_column_right")
-bind("Super+Shift+j", "move_window_down")
-bind("Super+Shift+k", "move_window_up")
-bind("Super+Shift+Left", "move_column_left")
-bind("Super+Shift+Right", "move_column_right")
-bind("Super+Shift+Down", "move_window_down")
-bind("Super+Shift+Up", "move_window_up")
-bind("Super+Shift+Home", "move_column_first")
-bind("Super+Shift+End", "move_column_last")
-bind("Super+comma", "consume_left")
-bind("Super+period", "expel_right")
+bind("Super+Shift+h", "move_column_left", { layout = "scrolling" })
+bind("Super+Shift+l", "move_column_right", { layout = "scrolling" })
+bind("Super+Shift+j", "move_window_down", { layout = "scrolling" })
+bind("Super+Shift+k", "move_window_up", { layout = "scrolling" })
+bind("Super+Shift+Left", "move_column_left", { layout = "scrolling" })
+bind("Super+Shift+Right", "move_column_right", { layout = "scrolling" })
+bind("Super+Shift+Down", "move_window_down", { layout = "scrolling" })
+bind("Super+Shift+Up", "move_window_up", { layout = "scrolling" })
+bind("Super+Shift+Home", "move_column_first", { layout = "scrolling" })
+bind("Super+Shift+End", "move_column_last", { layout = "scrolling" })
+bind("Super+comma", "consume_left", { layout = "scrolling" })
+bind("Super+period", "expel_right", { layout = "scrolling" })
 
 -- scrolling
-bind("Super+bracketleft", "scroll_left")
-bind("Super+bracketright", "scroll_right")
-bind("Super+c", "center_column")
+bind("Super+bracketleft", "scroll_left", { layout = "scrolling" })
+bind("Super+bracketright", "scroll_right", { layout = "scrolling" })
+bind("Super+c", "center_column", { layout = "scrolling" })
 
 -- column width
-bind("Super+r", "cycle_column_width")
-bind("Super+minus", "narrow_column")
-bind("Super+equal", "widen_column")
+bind("Super+r", "cycle_column_width", { layout = "scrolling" })
+bind("Super+minus", "narrow_column", { layout = "scrolling" })
+bind("Super+equal", "widen_column", { layout = "scrolling" })
 
 -- floating: nudge / resize with the keyboard
 -- Minimize (Window Maker's miniaturize / hide). A minimized window leaves the

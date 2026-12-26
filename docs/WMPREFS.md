@@ -22,14 +22,14 @@ Pages that exist, with the `config.lua` keys they edit:
 | Section | Keys |
 |---|---|
 | Window Focus | `focus_follows_mouse`, `center_focused_column` |
-| Window Handling | `new_window`, `gap`, `outer_gap`, `min_window_size` (`window_layout`, `window_placement`, `titlebar` and the other title bar options are `config.lua` only so far, see TODO.md) |
+| Window Handling | three tabs. **Layout**: `window_layout` (classic / scrolling), `window_placement`, `classic_border`. **Scrolling**: `new_window`, `animations`, `gap`, `outer_gap`, `min_window_size`. **Title Bars**: `titlebar`, `resizebar`, `title_justify`, `title_clearance`, `title_min_height`, `title_max_height`, `grab_margin` |
 | Workspace | `workspace_count`, `workspace_names`, `default_column_width`, `width_step`, `width_presets` |
-| Appearance | `border_width`, `border_focused`, `border_unfocused`, `border_floating`, `theme` |
+| Appearance | three tabs. **Window Border**: `border_width`, `border_focused`, `border_unfocused`, `border_floating` with a preview. **Title Bar**: the seven colours of Window Maker's title bar and resize bar (`title_*_back`, `title_*_text`, `resizebar_back`). **Theme**: `theme` |
 | Mouse | `mouse_mod` (any combination), `drag_threshold`, `floating_size` |
 | Ergonomic | `terminal`, `launcher`, `browser` |
 | Docks | `dock_enabled`, `dock_size`, `dock_edge`, `dock_offset`, `dock_on_top`, `dock_reserve_space`, `dock_single_click`, `dock_save_state`, `clip_enabled`, `clip_corner`, `clip_on_top`, `clip_collapsed`, `clip_auto_collapse`, `clip_auto_raise`, `clip_scroll_workspaces` |
 | Other Configurations | `enable_dockapps`, `enable_autostart`, `enable_wmaker_compat` |
-| Fonts | `font_menu_title`, `font_menu`, `font_dock` |
+| Fonts | `font_window_title`, `font_menu_title`, `font_menu`, `font_dock` |
 | Keyboard Shortcuts | the effective key bindings, with Add / Edit / Remove; see below |
 
 Keyboard Shortcuts lists the defaults plus your own (marked `*` when they come from your file). "Record"
@@ -38,6 +38,12 @@ captures a key combination. The key is checked against xkbcommon and the action 
 (which keyboard layout translates the bindings) is on the same page. wlprefs writes the smallest set of
 `bind` / `unbind` lines that turns the defaults into your list. Anything equal to the default is left
 unwritten.
+
+A binding can be limited to one window layout: the editor has "Active in: both layouts / scrolling only /
+classic only", and the list shows a tag at the right for a limited one. The file gets `bind(keys, action, {
+layout = "classic" })`; the same key can have one binding per layout (the compositor's rule, docs/KEYBINDS.md).
+wlprefs writes one line per layout that differs from the default, or a plain line when both layouts end up with
+the same action.
 
 Sections with no real page:
 

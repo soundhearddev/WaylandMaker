@@ -21,6 +21,29 @@ name must not be held: `Super+q` does not fire on `Super+Shift+q`.
 `bind_layout = 0` pins every bind to the first keyboard layout, so `Super+q` stays
 the same physical key after switching between `us` and `de`.
 
+## Binds for one window layout
+
+With `window_layout = "classic"` (every window floats) and `"scrolling"` (the strip of columns) a key can mean
+different things, or be free in one of them. A third argument limits a bind to a layout:
+
+```lua
+bind("Super+Left", "focus_left", { layout = "scrolling" })           -- only in the strip
+bind("Super+Left", "maximize_left_half", { layout = "classic" })     -- the same key, in the other layout
+bind("Super+s", "shade_window", "classic")                           -- the name alone is enough
+unbind("Super+Left", { layout = "classic" })                         -- takes the key away in one layout only
+```
+
+`layout` is `"scrolling"`, `"classic"` or `"both"` (what no argument means). A later bind replaces an earlier one
+only where they are active together: a `classic` bind leaves a `scrolling` one on the same key alone, and takes
+`classic` away from a `both` one (which then stays for `scrolling`). `unbind(keys)` without the table removes
+the key in every layout. A switch of `window_layout` on a reload (`SIGHUP`) changes which binds fire at once.
+`wmaker-wl --binds` marks the binds that are limited to one layout.
+
+The shipped defaults: everything that moves columns (`focus_*`, `move_column_*`, `consume_left`, `scroll_*`,
+`cycle_column_width`, `maximize_column`, `toggle_floating`, ...) is for `scrolling`; Super+arrows maximize
+(`maximize_window`, the halves, `maximize_vertical`, `maximize_horizontal`) and Super+s shades, for `classic`.
+Windows are the same in both layouts, so everything else (programs, `close`, workspaces, minimize, ...) is for both.
+
 ## Repeat
 
 | option | default | |

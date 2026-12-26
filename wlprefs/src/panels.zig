@@ -59,6 +59,8 @@ pub const BindUi = struct {
     edit_index: ?usize = null,
     keys: settings.Text = .{},
     action: settings.Text = .{},
+    /// The window layout the binding is for.
+    layout: binds.Layout = .both,
     /// Waiting for a key chord.
     recording: bool = false,
     /// Why OK was refused (shown in the editor).
@@ -358,6 +360,31 @@ pub const Ctx = struct {
         }
         return enabled and c.hit(x, y, w, 22);
     }
+
+    /// A row of tabs over a page that has more than fits. `w` is shared out
+    /// equally. true when the click chose another tab: the page function
+    /// returns then, so the click does not reach the new tab's widgets.
+    pub fn tabs(c: *Ctx, x: i32, y: i32, w: i32, labels: []const [:0]const u8, sel: *u8) bool {
+        const h: i32 = 22;
+        const n: i32 = @intCast(labels.len);
+        const tw = @divTrunc(w, n);
+        var changed = false;
+        for (labels, 0..) |t, i| {
+            const tx = x + @as(i32, @intCast(i)) * tw;
+            const active = sel.* == i;
+            if (c.cv) |cv| {
+                cv.fillRect(tx, y, tw, h, face);
+                cv.relief(tx, y, tw, h, if (active) .pushed else .raised);
+                cv.drawTextCentered(t, tx + @divTrunc(tw, 2), y + 3, font, if (active) black else dim);
+            }
+            if (!active and c.hit(tx, y, tw, h)) {
+                sel.* = @intCast(i);
+                c.res.redraw = true;
+                changed = true;
+            }
+        }
+        return changed;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -381,19 +408,62 @@ pub fn focus(c: *Ctx, ox: i32, oy: i32, s: *Settings) void {
     s.center_focused_column = m;
 }
 
-pub fn windowHandling(c: *Ctx, ox: i32, oy: i32, s: *Settings) void {
-    c.frame(ox + 20, oy + 10, 480, 90, "New Windows");
-    c.label(ox + 40, oy + 34, "Placement:");
-    var nw = s.new_window;
-    if (c.radio(ox + 40, oy + 58, "new column on right", nw == .new_column)) nw = .new_column;
-    if (c.radio(ox + 250, oy + 58, "stack in column", nw == .stack)) nw = .stack;
-    s.new_window = nw;
-    c.checkbox(ox + 40, oy + 80, "Animate windows (opening, moving)", &s.animations);
+/// Window Handling: three tabs. The layout and where a classic window opens;
+/// what only the strip has; Window Maker's title bar.
+pub fn windowHandling(c: *Ctx, ox: i32, oy: i32, s: *Settings, tab: *u8) void {
+    if (c.tabs(ox + 20, oy + 2, 480, &.{ "Layout", "Scrolling", "Title Bars" }, tab)) return;
+    switch (tab.*) {
+        0 => {
+            c.frame(ox + 20, oy + 32, 480, 62, "Window layout");
+            var wl = s.window_layout;
+            if (c.radio(ox + 40, oy + 54, "classic: every window floats, like Window Maker", wl == .classic)) wl = .classic;
+            if (c.radio(ox + 40, oy + 74, "scrolling: a strip of columns (niri style)", wl == .scrolling)) wl = .scrolling;
+            s.window_layout = wl;
 
-    c.frame(ox + 20, oy + 108, 480, 116, "Gaps & Sizes");
-    c.stepInt(ox + 40, oy + 130, "Gap between windows:", &s.gap, 0, 64, 1);
-    c.stepInt(ox + 40, oy + 156, "Gap to screen edge:", &s.outer_gap, 0, 64, 1);
-    c.stepInt(ox + 40, oy + 182, "Minimum window size (px):", &s.min_window_size, 40, 600, 10);
+            c.frame(ox + 20, oy + 100, 480, 110, "Classic layout");
+            c.label(ox + 40, oy + 120, "New windows open:");
+            var wp = s.window_placement;
+            if (c.radio(ox + 40, oy + 142, "automatic", wp == .auto)) wp = .auto;
+            if (c.radio(ox + 190, oy + 142, "smart", wp == .smart)) wp = .smart;
+            if (c.radio(ox + 330, oy + 142, "cascade", wp == .cascade)) wp = .cascade;
+            if (c.radio(ox + 40, oy + 162, "random", wp == .random)) wp = .random;
+            if (c.radio(ox + 190, oy + 162, "centered", wp == .center)) wp = .center;
+            s.window_placement = wp;
+            c.checkbox(ox + 40, oy + 186, "Draw a border around windows", &s.classic_border);
+            c.hint(ox + 20, oy + 214, "Keys can be bound for one layout: Keyboard Shortcuts, \"Active in\".");
+        },
+        1 => {
+            c.frame(ox + 20, oy + 32, 480, 76, "New Windows");
+            c.label(ox + 40, oy + 52, "Placement:");
+            var nw = s.new_window;
+            if (c.radio(ox + 40, oy + 72, "new column on right", nw == .new_column)) nw = .new_column;
+            if (c.radio(ox + 250, oy + 72, "stack in column", nw == .stack)) nw = .stack;
+            s.new_window = nw;
+            c.checkbox(ox + 40, oy + 92, "Animate windows (opening, moving)", &s.animations);
+
+            c.frame(ox + 20, oy + 114, 480, 100, "Gaps & Sizes");
+            c.stepInt(ox + 40, oy + 136, "Gap between windows:", &s.gap, 0, 64, 1);
+            c.stepInt(ox + 40, oy + 162, "Gap to screen edge:", &s.outer_gap, 0, 64, 1);
+            c.stepInt(ox + 40, oy + 188, "Minimum window size (px):", &s.min_window_size, 40, 600, 10);
+        },
+        else => {
+            c.frame(ox + 20, oy + 32, 480, 100, "Window frame");
+            c.checkbox(ox + 40, oy + 54, "Title bar on every window (miniaturize and close buttons)", &s.titlebar);
+            c.checkbox(ox + 40, oy + 76, "Resize bar under floating windows", &s.resizebar);
+            c.label(ox + 40, oy + 100, "Title text:");
+            var tj = s.title_justify;
+            if (c.radio(ox + 130, oy + 101, "left", tj == .left)) tj = .left;
+            if (c.radio(ox + 220, oy + 101, "center", tj == .center)) tj = .center;
+            if (c.radio(ox + 330, oy + 101, "right", tj == .right)) tj = .right;
+            s.title_justify = tj;
+
+            c.frame(ox + 20, oy + 138, 480, 76, "Sizes (px)");
+            c.stepIntW(ox + 34, oy + 160, 100, "Clearance:", &s.title_clearance, 0, 32, 1);
+            c.stepIntW(ox + 264, oy + 160, 100, "Min height:", &s.title_min_height, 0, 200, 1);
+            c.stepIntW(ox + 34, oy + 184, 100, "Max height:", &s.title_max_height, 0, 10000, 50);
+            c.stepIntW(ox + 264, oy + 184, 100, "Grab margin:", &s.grab_margin, 0, 32, 1);
+        },
+    }
 }
 
 pub fn workspace(c: *Ctx, ox: i32, oy: i32, s: *Settings) void {
@@ -442,17 +512,52 @@ pub fn themeMaxScroll(n: usize) i32 {
     return @intCast(n - theme_rows);
 }
 
-pub fn appearance(c: *Ctx, ox: i32, oy: i32, s: *Settings, list: *const themes.List, scroll: *i32) void {
-    c.frame(ox + 14, oy + 6, 492, 128, "Window Frame");
-    c.stepInt(ox + 34, oy + 28, "Border width (px):", &s.border_width, 0, 16, 1);
-    c.colour(ox + 34, oy + 54, "Focused:", &s.border_focused);
-    c.colour(ox + 34, oy + 80, "Unfocused:", &s.border_unfocused);
-    c.colour(ox + 34, oy + 106, "Floating:", &s.border_floating);
+pub fn appearance(c: *Ctx, ox: i32, oy: i32, s: *Settings, list: *const themes.List, scroll: *i32, tab: *u8) void {
+    if (c.tabs(ox + 14, oy + 2, 492, &.{ "Window Border", "Title Bar", "Theme" }, tab)) return;
+    switch (tab.*) {
+        0 => {
+            c.frame(ox + 14, oy + 32, 492, 126, "Window Frame");
+            c.stepInt(ox + 34, oy + 54, "Border width (px):", &s.border_width, 0, 16, 1);
+            c.colour(ox + 34, oy + 80, "Focused:", &s.border_focused);
+            c.colour(ox + 34, oy + 106, "Unfocused:", &s.border_unfocused);
+            c.colour(ox + 34, oy + 132, "Floating:", &s.border_floating);
 
+            // The three frames as they look with the colours above (live preview).
+            c.frame(ox + 14, oy + 164, 492, 52, "Preview");
+            if (c.cv) |cv| {
+                const names = [_][:0]const u8{ "focused", "unfocused", "floating" };
+                const cols = [_]u32{ s.border_focused, s.border_unfocused, s.border_floating };
+                const bw: i32 = @max(1, @min(4, s.border_width));
+                for (cols, 0..) |col, i| {
+                    const px = ox + 34 + @as(i32, @intCast(i)) * 152;
+                    const py = oy + 184;
+                    cv.fillRect(px, py, 140, 24, gfx.Color.rgb(col));
+                    cv.fillRect(px + bw, py + bw, 140 - 2 * bw, 24 - 2 * bw, gfx.Color.rgb(0x282828));
+                    cv.drawTextCentered(names[i], px + 70, py + 5, font_small, gfx.Color.rgb(0xd4d4d4));
+                }
+            }
+        },
+        1 => {
+            // Window Maker's FTitleBack/FTitleColor, PTitleBack/PTitleColor,
+            // UTitleBack/UTitleColor and ResizebarBack.
+            c.frame(ox + 14, oy + 32, 492, 190, "Title bar (owner: the window whose dialog has the focus)");
+            c.colour(ox + 34, oy + 54, "Focused back:", &s.title_focused_back);
+            c.colour(ox + 34, oy + 78, "Focused text:", &s.title_focused_text);
+            c.colour(ox + 34, oy + 102, "Owner back:", &s.title_pfocused_back);
+            c.colour(ox + 34, oy + 126, "Owner text:", &s.title_pfocused_text);
+            c.colour(ox + 34, oy + 150, "Unfocused back:", &s.title_unfocused_back);
+            c.colour(ox + 34, oy + 174, "Unfocused text:", &s.title_unfocused_text);
+            c.colour(ox + 34, oy + 198, "Resize bar:", &s.resizebar_back);
+        },
+        else => appearanceTheme(c, ox, oy, s, list, scroll),
+    }
+}
+
+fn appearanceTheme(c: *Ctx, ox: i32, oy: i32, s: *Settings, list: *const themes.List, scroll: *i32) void {
     // ---- Theme: the installed themes, one click to choose --------------------
-    c.frame(ox + 14, oy + 138, 492, 94, "Theme");
+    c.frame(ox + 14, oy + 32, 492, 100, "Theme");
     const lx = ox + 30;
-    const ly = oy + 160;
+    const ly = oy + 58;
     const lw = 300;
     const lh = theme_rows * theme_row_h + 4;
     const n = themeRowCount(s, list);
@@ -521,9 +626,10 @@ pub fn appearance(c: *Ctx, ox: i32, oy: i32, s: *Settings, list: *const themes.L
         }
     }
     if (c.cv) |cv| {
-        cv.drawText("Themes/NAME.lua. A colour set below theme() in config.lua wins.", ox + 92, oy + 147, font_small, dim);
+        cv.drawText("Themes/NAME.lua. A colour set below theme() in config.lua wins.", ox + 92, oy + 41, font_small, dim);
     }
 }
+
 
 pub fn mouse(c: *Ctx, ox: i32, oy: i32, s: *Settings) void {
     c.frame(ox + 20, oy + 14, 480, 108, "Mouse Modifier");
@@ -604,15 +710,16 @@ pub fn configurations(c: *Ctx, ox: i32, oy: i32, s: *Settings) void {
     c.checkbox(ox + 250, oy + 210, "Clip: wheel switches workspace", &s.clip_scroll_workspaces);
 }
 
-/// Fonts: the three Pango descriptions the compositor draws its menus and
+/// Fonts: the Pango descriptions the compositor draws window titles, menus and
 /// the Clip with.
 pub fn fonts(c: *Ctx, ox: i32, oy: i32, s: *Settings) void {
-    c.frame(ox + 20, oy + 14, 480, 132, "Fonts");
-    c.textField(ox + 40, oy + 40, 440, "Menu title:", &s.font_menu_title);
-    c.textField(ox + 40, oy + 72, 440, "Menu rows:", &s.font_menu);
-    c.textField(ox + 40, oy + 104, 440, "Clip:", &s.font_dock);
-    c.hint(ox + 40, oy + 160, "A Pango font description, e.g. \"Sans Bold 10\" or \"Serif 12\".");
-    c.hint(ox + 40, oy + 178, "An unknown family falls back to the default font.");
+    c.frame(ox + 20, oy + 10, 480, 164, "Fonts");
+    c.textField(ox + 40, oy + 34, 440, "Window title:", &s.font_window_title);
+    c.textField(ox + 40, oy + 66, 440, "Menu title:", &s.font_menu_title);
+    c.textField(ox + 40, oy + 98, 440, "Menu rows:", &s.font_menu);
+    c.textField(ox + 40, oy + 130, 440, "Clip:", &s.font_dock);
+    c.hint(ox + 40, oy + 184, "A Pango font description, e.g. \"Sans Bold 10\" or \"Serif 12\".");
+    c.hint(ox + 40, oy + 202, "An unknown family falls back to the default font.");
 }
 
 /// A section that has no counterpart (yet): the reason, not dead controls.
@@ -665,7 +772,7 @@ pub fn shortcuts(
         return;
     }
 
-    c.hint(ox + 20, oy + 4, "* = from your config.lua. Changes are written with Save.");
+    c.hint(ox + 20, oy + 4, "* = from your config.lua. A tag at the right: the binding is for that window layout only.");
 
     const lx = ox + 20;
     const ly = oy + 22;
@@ -690,7 +797,13 @@ pub fn shortcuts(
             var b2: [96]u8 = undefined;
             if (e.user) cv.drawText("*", lx + 4, y, font, fg);
             cv.drawText(clipText(&b1, e.combo, 24), lx + 16, y, font, fg);
-            cv.drawText(clipText(&b2, e.action, 52), lx + 200, y, font, if (selected) white else if (e.user) black else dim);
+            cv.drawText(clipText(&b2, e.action, 36), lx + 200, y, font, if (selected) white else if (e.user) black else dim);
+            // The layout the binding is limited to (nothing: active in both).
+            if (e.layout != .both) {
+                const tag = e.layout.label();
+                const t = gfx.measureText(tag, font_small);
+                cv.drawText(tag, lx + lw - 8 - t.w, y + 2, font_small, if (selected) white else dim);
+            }
         }
         if (list.len == 0) cv.drawText("(no key bindings)", lx + 16, ly + 4, font, dim);
     }
@@ -759,7 +872,7 @@ pub fn shortcuts(
 }
 
 fn bindEditor(c: *Ctx, ox: i32, oy: i32, ui: *BindUi) void {
-    c.frame(ox + 20, oy + 8, 478, 190, if (ui.edit_index == null) "New key binding" else "Edit key binding");
+    c.frame(ox + 20, oy + 8, 478, 220, if (ui.edit_index == null) "New key binding" else "Edit key binding");
 
     // The keys: a field you can type in, or fill by pressing the keys.
     c.textField(ox + 36, oy + 34, 340, "Keys:", &ui.keys);
@@ -771,9 +884,17 @@ fn bindEditor(c: *Ctx, ox: i32, oy: i32, ui: *BindUi) void {
     c.textField(ox + 36, oy + 90, 448, "Action:", &ui.action);
     c.hint(ox + 36, oy + 118, "close, focus_left, minimize, workspace 2, spawn foot -e htop, shell ... (docs/WMPREFS.md)");
 
+    // Window Maker has one layout; wmaker-wl has two, and a key can mean something in each.
+    c.label(ox + 36, oy + 144, "Active in:");
+    var l = ui.layout;
+    if (c.radio(ox + 120, oy + 145, "both layouts", l == .both)) l = .both;
+    if (c.radio(ox + 246, oy + 145, "scrolling only", l == .scrolling)) l = .scrolling;
+    if (c.radio(ox + 376, oy + 145, "classic only", l == .classic)) l = .classic;
+    ui.layout = l;
+
     if (ui.message[0] != 0) {
-        if (c.cv) |cv| cv.drawText(&ui.message, ox + 36, oy + 140, font, gfx.Color.rgb(0x8a1010));
+        if (c.cv) |cv| cv.drawText(&ui.message, ox + 36, oy + 170, font, gfx.Color.rgb(0x8a1010));
     }
-    if (c.button(ox + 330, oy + 164, 74, "OK", true)) c.res.bind = .ok;
-    if (c.button(ox + 410, oy + 164, 74, "Cancel", true)) c.res.bind = .cancel;
+    if (c.button(ox + 330, oy + 196, 74, "OK", true)) c.res.bind = .ok;
+    if (c.button(ox + 410, oy + 196, 74, "Cancel", true)) c.res.bind = .cancel;
 }

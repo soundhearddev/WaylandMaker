@@ -213,12 +213,32 @@ pub fn assignment(body: []const u8) ?Assign {
 
 pub const Call = struct {
     name: []const u8,
-    /// The string literals as written (quotes included): see `unquote`.
-    args: [2][]const u8 = .{ "", "" },
+    /// The arguments as written: string literals (quotes included, see
+    /// `unquote`) and table literals without nesting (`{ layout = "classic" }`).
+    args: [3][]const u8 = .{ "", "", "" },
     n: usize = 0,
 };
 
-/// `name("a")` or `name("a", "b")`: nothing but string literals as arguments.
+/// How many bytes the table literal at the start of `s` takes: `{ a = "b" }`,
+/// with strings but no nested table. null if `s` does not start with one.
+pub fn tableLen(s: []const u8) ?usize {
+    if (s.len < 2 or s[0] != '{') return null;
+    var i: usize = 1;
+    while (i < s.len) {
+        switch (s[i]) {
+            '}' => return i + 1,
+            '{' => return null,
+            '"', '\'' => {
+                const n = literalLen(s[i..]) orelse return null;
+                i += n;
+            },
+            else => i += 1,
+        }
+    }
+    return null;
+}
+
+/// `name("a")`, `name("a", "b")`, with a table literal as an argument too.
 pub fn call(body: []const u8) ?Call {
     const open = std.mem.indexOfScalar(u8, body, '(') orelse return null;
     const name = std.mem.trim(u8, body[0..open], " \t");
@@ -229,7 +249,7 @@ pub fn call(body: []const u8) ?Call {
     var rest = std.mem.trim(u8, body[open + 1 .. body.len - 1], " \t");
     while (rest.len > 0) {
         if (c.n == c.args.len) return null;
-        const len = literalLen(rest) orelse return null;
+        const len = literalLen(rest) orelse tableLen(rest) orelse return null;
         c.args[c.n] = rest[0..len];
         c.n += 1;
         rest = std.mem.trimStart(u8, rest[len..], " \t");
@@ -418,8 +438,21 @@ test "assignment and call" {
     try testing.expect(call("f(1)") == null);
     try testing.expect(call("f(\"a\",)") == null);
     try testing.expect(call("f(\"a\" \"b\")") == null);
-    try testing.expect(call("f(\"a\", \"b\", \"c\")") == null);
+    try testing.expect(call("f(\"a\", \"b\", \"c\", \"d\")") == null);
     try testing.expect(call("gap = 8") == null);
+}
+
+test "call: string literals and a table literal as arguments" {
+    const c = call("bind(\"Super+h\", \"focus_left\", { layout = \"scrolling\" })").?;
+    try std.testing.expectEqual(@as(usize, 3), c.n);
+    try std.testing.expectEqualStrings("{ layout = \"scrolling\" }", c.args[2]);
+    const u = call("unbind(\"Super+h\", {layout=\"classic\"})").?;
+    try std.testing.expectEqual(@as(usize, 2), u.n);
+    // nested tables, a fourth argument and a bare word are not readable
+    try testing.expect(call("bind(\"a\", \"b\", { x = { } })") == null);
+    try testing.expect(call("bind(\"a\", \"b\", \"c\", \"d\")") == null);
+    try testing.expect(call("bind(\"a\", \"b\", classic)") == null);
+    try std.testing.expectEqual(@as(?usize, 5), tableLen("{ a } rest"));
 }
 
 test "unquote and quote round-trip; escapes that have no plain text are refused" {
