@@ -33,6 +33,8 @@ pub const simple = [_][]const u8{
     "maximize_top_right",
     "maximize_bottom_left",
     "maximize_bottom_right",
+    "maximize_central",
+    "maximize_tiled",
     "shade_window",
     "focus_left",
     "focus_right",

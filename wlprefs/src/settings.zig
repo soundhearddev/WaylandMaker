@@ -39,8 +39,10 @@ pub const CenterMode = enum { on_overflow, always, never };
 pub const NewWindowMode = enum { new_column, stack };
 /// `window_layout`: every window floats (like Window Maker), or the strip of columns.
 pub const WindowLayout = enum { scrolling, classic };
-/// `window_placement` (the classic layout; Window Maker's WindowPlacement without `manual`).
-pub const WindowPlacement = enum { auto, smart, cascade, random, center };
+/// `window_placement` (the classic layout; Window Maker's WindowPlacement).
+pub const WindowPlacement = enum { auto, smart, cascade, random, center, manual };
+/// `drag_maximized_window` (Window Maker's DragMaximizedWindow).
+pub const DragMaximized = enum { move, restore_geometry, unmaximize, no_move };
 pub const TitleJustify = enum { left, center, right };
 
 /// The colour keys (`#rrggbb` in the file, a number here).
@@ -230,6 +232,9 @@ pub const Settings = struct {
     grab_margin: i32 = 6,
     window_snapping: bool = false,
     snap_top_maximizes: bool = false,
+    drag_maximized_window: DragMaximized = .move,
+    move_half_maximized_between_screens: bool = false,
+    alternative_half_maximized: bool = false,
 
     // ---- Window Maker's window frame
     titlebar: bool = true,
@@ -522,6 +527,8 @@ pub fn apply(s: *Settings, key: []const u8, value: []const u8) void {
         if (std.meta.stringToEnum(WindowLayout, value)) |m| s.window_layout = m;
     } else if (eql(u8, key, "window_placement")) {
         if (std.meta.stringToEnum(WindowPlacement, value)) |m| s.window_placement = m;
+    } else if (eql(u8, key, "drag_maximized_window")) {
+        if (std.meta.stringToEnum(DragMaximized, value)) |m| s.drag_maximized_window = m;
     } else if (eql(u8, key, "title_justify")) {
         if (std.meta.stringToEnum(TitleJustify, value)) |m| s.title_justify = m;
     } else if (eql(u8, key, "bind_layout")) {
@@ -555,6 +562,7 @@ const bool_keys = .{
     "clip_scroll_workspaces", "dock_auto_raise",      "dock_single_click",  "dock_save_state",
     "clip_auto_collapse",     "clip_auto_raise",      "animations",         "classic_border",
     "titlebar",               "resizebar",            "window_snapping",    "snap_top_maximizes",
+    "move_half_maximized_between_screens",            "alternative_half_maximized",
 };
 
 const number_keys = .{
@@ -651,7 +659,7 @@ fn kindAllowed(key: []const u8, k: Kind) bool {
     inline for (.{ "terminal", "launcher", "browser" }) |n| {
         if (eql(u8, key, n)) return k == .string or k == .table;
     }
-    inline for (font_keys ++ .{ "theme", "center_focused_column", "new_window", "dock_edge", "clip_corner", "menu_submenu_align", "window_layout", "window_placement", "title_justify" }) |n| {
+    inline for (font_keys ++ .{ "theme", "center_focused_column", "new_window", "dock_edge", "clip_corner", "menu_submenu_align", "window_layout", "window_placement", "title_justify", "drag_maximized_window" }) |n| {
         if (eql(u8, key, n)) return k == .string;
     }
     inline for (.{ "width_presets", "workspace_names" }) |n| {
@@ -776,6 +784,7 @@ pub fn format(s: *const Settings, key: []const u8, out: []u8) ?[]const u8 {
     if (eql(u8, key, "new_window")) return @tagName(s.new_window);
     if (eql(u8, key, "window_layout")) return @tagName(s.window_layout);
     if (eql(u8, key, "window_placement")) return @tagName(s.window_placement);
+    if (eql(u8, key, "drag_maximized_window")) return @tagName(s.drag_maximized_window);
     if (eql(u8, key, "title_justify")) return @tagName(s.title_justify);
     if (eql(u8, key, "bind_layout")) {
         if (s.bind_layout < 0) return "current";
@@ -807,6 +816,7 @@ pub const keys = [_][]const u8{
     "title_min_height",    "title_max_height",     "title_focused_back",     "title_focused_text",
     "title_pfocused_back", "title_pfocused_text",  "title_unfocused_back",   "title_unfocused_text",
     "resizebar_back",      "font_window_title",    "window_snapping",        "snap_top_maximizes",
+    "drag_maximized_window", "move_half_maximized_between_screens", "alternative_half_maximized",
 };
 
 pub fn keyIndex(key: []const u8) ?usize {

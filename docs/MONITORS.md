@@ -36,6 +36,8 @@ does two things:
   shows the same picture, but the model ignores it like a switched-off monitor. Its windows move to the
   leading monitor and remember where they came from; they go back when it is placed elsewhere. This runs
   with the rules, after the monitors have been quiet for `monitor_settle_ms`. The dump marks it `mirror`.
+  A layer-shell panel that sits on the mirror still shows on both, so its exclusive zone is kept free on the leading
+  monitor too (per edge the larger of the two).
 - The only connected monitor can never be disabled.
 
 ## Configuration (`config.lua`)

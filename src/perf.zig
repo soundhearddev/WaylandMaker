@@ -22,8 +22,8 @@ const log = std.log.scoped(.perf);
 pub const Probe = enum {
     /// A whole manage pass (Server.runManage): model, config, Dock.
     manage,
-    /// layout.compute for all outputs. Not measured at the moment
-    /// (manage.run runs in tests without a usable `io`); `manage` includes it.
+    /// layout.compute for all outputs. Part of `manage`, like the probes
+    /// from `configure` on; those in the model run only with `wm.probes`.
     layout,
     /// What the scene needs to draw one frame of one output
     /// (`Monitor.onFrame`: wlr_scene_output_commit).
@@ -32,6 +32,18 @@ pub const Probe = enum {
     checks,
     /// Monitor settling: identity, profile, windows moved.
     monitors,
+    /// One window's management state (manage.applyManage and what the
+    /// compositor does with it). One sample per window and pass.
+    configure,
+    /// One window's rendering state (manage.applyRender): position, borders,
+    /// title bar. One sample per window and pass.
+    place,
+    /// The Dock and Clip scene (DockUi.update).
+    dock_ui,
+    /// The miniaturize outline (MiniUi.update).
+    mini_ui,
+    /// The menu scene (MenuUi.sync).
+    menu_ui,
 };
 
 pub const probe_count = @typeInfo(Probe).@"enum".fields.len;
@@ -105,12 +117,48 @@ var warned_once = false;
 /// How many passes were over `slow_ns`, warned about or not.
 pub var slow_passes: u64 = 0;
 
+/// What the parts of the current manage sequence took, and its slowest
+/// window: the slow-pass warning names them.
+var part_ns: [probe_count]u64 = [_]u64{0} ** probe_count;
+var window_ns: u64 = 0;
+var window_name: [64]u8 = undefined;
+var window_name_len: usize = 0;
+
+/// A manage sequence begins: forget the parts of the one before.
+pub fn beginPass() void {
+    part_ns = [_]u64{0} ** probe_count;
+    window_ns = 0;
+    window_name_len = 0;
+}
+
+/// `ns` were spent on the window called `name`; the slowest one is kept.
+pub fn noteWindow(ns: u64, name: []const u8) void {
+    if (ns <= window_ns) return;
+    window_ns = ns;
+    window_name_len = @min(name.len, window_name.len);
+    @memcpy(window_name[0..window_name_len], name[0..window_name_len]);
+}
+
+/// The probe that took the most of the current manage sequence.
+pub fn slowestPart() ?Probe {
+    var best: ?Probe = null;
+    var most: u64 = 0;
+    for (part_ns, 0..) |ns, i| {
+        if (ns > most) {
+            most = ns;
+            best = @enumFromInt(i);
+        }
+    }
+    return best;
+}
+
 pub fn stat(p: Probe) *Stat {
     return &stats[@intFromEnum(p)];
 }
 
 pub fn resetAll() void {
     for (&stats) |*s| s.reset();
+    beginPass();
     slow_passes = 0;
     warned_once = false;
     last_warn_ns = 0;
@@ -120,6 +168,8 @@ pub fn resetAll() void {
 /// feed in). A manage pass over `slow_ns` is reported.
 pub fn record(p: Probe, ns: u64, now_ns: u64) void {
     stat(p).record(ns);
+    // `render` runs between the sequences, not inside one.
+    if (p != .manage and p != .render) part_ns[@intFromEnum(p)] +|= ns;
     if (p == .manage and ns > slow_ns) {
         slow_passes +%= 1;
         if (!warned_once or now_ns -| last_warn_ns >= warn_every_ns) {
@@ -128,6 +178,8 @@ pub fn record(p: Probe, ns: u64, now_ns: u64) void {
             log.warn("a manage sequence took {d:.1} ms (more than {d:.1} ms; {d} so far)", .{
                 nsToMs(ns), nsToMs(slow_ns), slow_passes,
             });
+            if (slowestPart()) |part| log.warn("  most of it in `{t}`: {d:.1} ms", .{ part, nsToMs(part_ns[@intFromEnum(part)]) });
+            if (window_name_len > 0) log.warn("  slowest window `{s}`: {d:.1} ms", .{ window_name[0..window_name_len], nsToMs(window_ns) });
         }
     }
 }
@@ -144,6 +196,7 @@ pub fn nowNs(io: std.Io) u64 {
 pub const Span = struct { probe: Probe, start_ns: u64 };
 
 pub fn start(io: std.Io, p: Probe) Span {
+    if (p == .manage) beginPass();
     return .{ .probe = p, .start_ns = nowNs(io) };
 }
 
@@ -290,4 +343,19 @@ test "report: empty, and with a probe" {
     try std.testing.expect(std.mem.indexOf(u8, out, "layout") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "manage") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "p99") != null);
+}
+
+test "the slowest part and window of a manage sequence are remembered until the next" {
+    resetAll();
+    defer resetAll();
+    record(.configure, 2 * us, 0);
+    record(.place, 3 * us, 0);
+    record(.place, 3 * us, 0);
+    record(.render, 9 * ms, 0);
+    try std.testing.expectEqual(@as(?Probe, .place), slowestPart());
+    noteWindow(5, "a");
+    noteWindow(3, "b");
+    try std.testing.expectEqualStrings("a", window_name[0..window_name_len]);
+    beginPass();
+    try std.testing.expectEqual(@as(?Probe, null), slowestPart());
 }

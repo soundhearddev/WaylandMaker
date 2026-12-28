@@ -213,6 +213,7 @@ pub fn main(init: std.process.Init) !void {
     wm.* = .{
         .gpa = gpa,
         .io = io,
+        .probes = true,
         .cfg = config.load(io, gpa) catch |err| fatal(exit_config, "cannot load the config: {t} (check it with `wmaker-wl --check`)", .{err}),
         .obj = undefined,
         .outputs = undefined,

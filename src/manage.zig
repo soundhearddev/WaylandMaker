@@ -28,6 +28,8 @@ const workspace = model.workspace;
 const action = model.action;
 const boot = @import("boot.zig");
 const pointer_op = @import("pointer_op.zig");
+const placing = @import("placing.zig");
+const perf = @import("perf.zig");
 const titlebar = @import("titlebar.zig");
 const outputs = @import("outputs.zig");
 const dockhost = @import("dockhost.zig");
@@ -382,6 +384,7 @@ pub fn run(wm: *WindowManager, sink: Sink, now_ms: u64) void {
     placeNew(wm);
     pointer_op.startPending(wm);
     pointer_op.apply(wm);
+    placing.follow(wm);
     runPending(wm);
     dockhost.runRequests(wm);
 
@@ -422,14 +425,20 @@ pub fn run(wm: *WindowManager, sink: Sink, now_ms: u64) void {
     };
 
     // 7. Layout: geometry only.
+    const layout_span = probeStart(wm, .layout);
     layoutAll(wm);
+    probeEnd(wm, layout_span, null);
 
     // 8. What the compositor has to do about it.
     var it = wm.windows.first();
     while (it) |w| : (it = types.nextWindow(w, wm)) {
         miniaturizeBegin(wm, w);
+        const configure_span = probeStart(wm, .configure);
         applyManage(wm, sink, w);
+        probeEnd(wm, configure_span, w);
+        const place_span = probeStart(wm, .place);
         applyRender(wm, sink, w, w == focus_target);
+        probeEnd(wm, place_span, w);
         miniaturizeEnd(wm, w);
     }
     miniaturizeTick(wm);
@@ -450,7 +459,8 @@ pub fn run(wm: *WindowManager, sink: Sink, now_ms: u64) void {
     // 9b. `warp_mouse_to_focus`: a focus change that came from the keyboard
     //     (or a command) takes the pointer along. One that came from the
     //     pointer must not, or the pointer would jump while it is used.
-    if (focus_changed and wm.cfg.warp_mouse_to_focus and !wm.focus_by_pointer) {
+    // Nor may it move while a window follows the pointer (placing.zig).
+    if (focus_changed and wm.cfg.warp_mouse_to_focus and !wm.focus_by_pointer and wm.placing == null) {
         if (focus_target) |w| if ((w.visible orelse false) and w.mode != .fullscreen) {
             sink.warp(w.target.x + @divTrunc(w.target.w, 2), w.target.y + @divTrunc(w.target.h, 2));
         };
@@ -581,6 +591,7 @@ fn forgetWindow(wm: *WindowManager, sink: Sink, win: *Window) void {
         if (s.hovered == win) s.hovered = null;
         pointer_op.forget(s, win);
     }
+    placing.forget(wm, win);
 }
 
 fn reapOutputs(wm: *WindowManager) void {
@@ -714,6 +725,7 @@ pub fn placeNew(wm: *WindowManager) void {
                 win.actual_h = win.min_h;
             }
             win.sticky = attrs.is("omnipresent");
+            placing.begin(wm, win);
         } else {
             workspace.placeTiled(wm, ws, win) catch |err| {
                 log.err("cannot place window: {t}", .{err});
@@ -859,8 +871,25 @@ fn prepareOutputs(wm: *WindowManager) void {
     while (oit) |out| : (oit = types.nextOutput(out, wm)) {
         if (out.removed) continue;
         out.struts = .{ .left = cfg.strut_left, .right = cfg.strut_right, .top = cfg.strut_top, .bottom = cfg.strut_bottom };
+        out.mirror_insets = mirrorInsets(wm, out);
         if (cfg.dynamic_workspaces) workspace.maintainDynamic(wm, out, cfg.workspace_count);
     }
+}
+
+/// The room the layer-shell panels of the mirrors of `lead` take.
+fn mirrorInsets(wm: *WindowManager, lead: *Output) Output.Insets {
+    var in: Output.Insets = .{};
+    if (lead.mirror) return in;
+    var it = wm.outputs.first();
+    while (it) |o| : (it = types.nextOutput(o, wm)) {
+        if (o == lead or o.removed or !o.mirror or outputs.mirrorLeader(wm, o) != lead) continue;
+        const u = o.usable orelse continue;
+        in.left = @max(in.left, u.x - o.rect.x);
+        in.top = @max(in.top, u.y - o.rect.y);
+        in.right = @max(in.right, o.rect.x + o.rect.w - (u.x + u.w));
+        in.bottom = @max(in.bottom, o.rect.y + o.rect.h - (u.y + u.h));
+    }
+    return in;
 }
 
 fn layoutAll(wm: *WindowManager) void {
@@ -871,6 +900,15 @@ fn layoutAll(wm: *WindowManager) void {
         // their scroll offset for when they come back.
         layout.compute(out.ws(), &wm.cfg, wm.follow_request);
     }
+}
+
+fn probeStart(wm: *WindowManager, probe: perf.Probe) ?perf.Span {
+    return if (wm.probes) perf.start(wm.io, probe) else null;
+}
+
+fn probeEnd(wm: *WindowManager, span: ?perf.Span, win: ?*const Window) void {
+    const ns = perf.stop(wm.io, span orelse return);
+    if (win) |w| perf.noteWindow(ns, w.app_id orelse "?");
 }
 
 // ---- telling the compositor ----------------------------------------------------------------
@@ -1800,7 +1838,7 @@ test "window menu: the rows follow the window's state" {
     try testing.expectEqualStrings("Maximize", built.items[0].label);
     try testing.expect(built.items[0].enabled);
     try testing.expectEqualStrings("Other maximization", built.items[1].label);
-    try testing.expect(built.items[1].enabled and built.items[1].sub.len == 10);
+    try testing.expect(built.items[1].enabled and built.items[1].sub.len == 12);
     // No title bar: Shade is greyed out.
     try testing.expectEqualStrings("Shade", built.items[3].label);
     try testing.expect(!built.items[3].enabled);
@@ -2679,4 +2717,84 @@ test "hovering or clicking a DockApp neither focuses it nor scrolls the view" {
     f.pass();
     try testing.expect(!clock.minimized and f.out.ws().fullscreen == null);
     try testing.expect(f.wm.pending_fullscreen == null);
+}
+
+test "drag_maximized_window: a click keeps it, a drag does what the option says" {
+    for ([_]config.DragMaximized{ .move, .restore_geometry, .unmaximize, .no_move }) |how| {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        f.wm.cfg.window_layout = .classic;
+        f.wm.cfg.drag_maximized_window = how;
+        const w = try f.open("foot");
+        f.pass();
+        const small = w.float_rect;
+        action.windowOp(&f.wm, w, .{ .maximize = .full });
+        const big = w.float_rect;
+        f.pass();
+
+        const seat = f.wm.seats.first().?;
+        seat.pointer_x = big.x + 10;
+        seat.pointer_y = big.y;
+        try testing.expect(pointer_op.begin(&f.wm, seat, .move, w));
+        f.pass();
+        try testing.expectEqual(types.MaxKind.full, w.max_kind.?); // no motion yet
+
+        seat.pointer_x += 100;
+        pointer_op.setDelta(seat, 100, 0);
+        f.pass();
+        switch (how) {
+            .move => try testing.expectEqual(types.MaxKind.full, w.max_kind.?),
+            .restore_geometry => try testing.expectEqual(small.w, w.float_rect.w),
+            .unmaximize => try testing.expectEqual(big.w, w.float_rect.w),
+            .no_move => try testing.expectEqual(big.x, w.float_rect.x),
+        }
+    }
+}
+
+test "window_placement manual: the window follows the pointer, a click keeps it, Escape does not" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+    f.wm.cfg.window_placement = .manual;
+    const seat = f.wm.seats.first().?;
+
+    const a = try f.open("a");
+    seat.pointer_x = 300;
+    seat.pointer_y = 200;
+    f.pass();
+    try testing.expect(f.wm.placing == a);
+    const bw = a.borderWidth(&f.wm.cfg);
+    try testing.expectEqual(300 + bw, a.float_rect.x);
+
+    seat.pointer_x = 500;
+    placing.commit(&f.wm);
+    f.pass();
+    try testing.expect(f.wm.placing == null);
+    try testing.expectEqual(500 + bw, a.float_rect.x);
+
+    const b = try f.open("b");
+    f.pass();
+    const fallback = f.wm.placing_fallback;
+    placing.cancel(&f.wm);
+    try testing.expectEqual(fallback, b.float_rect);
+}
+
+test "a panel on a mirrored monitor takes room on the leading one too" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    const m = try createOutput(&f.wm, @ptrCast(&dummy_byte), f.now);
+    setOutputRect(&f.wm, m, .{ .x = 0, .y = 0, .w = 1920, .h = 1080 }, f.now);
+    setOutputInfo(&f.wm, m, "HDMI-A-1", "Acme", "M2", null, 1, f.now);
+    passUntilSettled(&f);
+    try testing.expect(m.mirror);
+
+    setOutputUsable(&f.wm, m, .{ .x = 0, .y = 30, .w = 1920, .h = 1050 });
+    setOutputUsable(&f.wm, f.out, .{ .x = 0, .y = 0, .w = 1920, .h = 1040 });
+    f.pass();
+    try testing.expectEqual(@as(i32, 30), f.out.workArea().y);
+    try testing.expectEqual(@as(i32, 1010), f.out.workArea().h);
 }

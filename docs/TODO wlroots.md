@@ -14,7 +14,7 @@ linux-dmabuf is connected to the scene, so a fullscreen client can be scanned ou
 Still open: running it on real monitors. (The layer-shell XML is vendored in `protocol/`.)
 
 *Done: the root menu and the window list are drawn as scene buffers and take pointer and keyboard (`menu_scene.zig`, `menu_model.zig`), with submenus, `OPEN_MENU` and closing on a click outside*
-- [ ] Window menus (the menu of one window, from its title bar): the title bars exist now (see TODO.md)
+- [x] Window menus (the menu of one window, from its title bar, `winmenu.zig`; not run). Missing entries are listed in TODO.md
 - [ ] Miniaturize animation with real window snapshots (instead of the outline)
 - [x] Title bars (own drawing, `titlebar_scene.zig`), `NoTitlebar` / `NoResizebar` and `NoCloseButton` / `NoMiniaturizeButton` / `NoMiniaturizable`; xdg-decoration (SSD vs CSD)
 - [ ] Dock/Clip on every output; several seats

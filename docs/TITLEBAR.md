@@ -14,7 +14,12 @@ the moment it is restored.
 
 `window_placement` (classic layout only) is Window Maker's `WindowPlacement` (`placement.c`): `auto` (the middle if
 nothing lies there, else the first free place, else cascade), `smart` (least overlap), `cascade` (a title bar's
-height lower and to the right each time), `random`, `center`. `manual` is not ported.
+height lower and to the right each time), `random`, `center`, `manual`.
+
+With `manual` a new window follows the pointer, its frame's top left corner at the tip. A click (any button) puts it
+there; neither that press nor its release reaches a program. Escape puts it where `auto` would have, on the monitor
+where it opened. Dialogs and windows a rule floats are not asked about, and a window that opens while another one is
+being placed is placed like `auto` (`placing.zig`).
 
 ## `titlebar`
 
@@ -36,12 +41,24 @@ A port of Window Maker's `framewin.c`, new style (`TitleBarStyle = new`), so num
 
 A right click on a title bar (or on one of its buttons) opens Window Maker's window menu (`winmenu.zig`):
 Maximize / Unmaximize, Other maximization > (Vertical, Horizontal, Left half, Right half, Top half, Bottom half, the
-four corners), Miniaturize, Shade / Unshade, Hide, Move To > (the workspaces of the output), Options > Keep on top, Keep at bottom, Omnipresent,
+four corners, Central, Tiled), Miniaturize, Shade / Unshade, Hide, Move To > (the workspaces of the output), Options > Keep on top, Keep at bottom, Omnipresent,
 Close, Kill (a submenu asks first; it closes the program's connection, for one that hangs). Rows that make no sense for the window are greyed out (a tiled window has no halves and no shade).
 
 Maximizing a floating window takes part of the work area for its whole frame (`maxgeom.zig`, Window Maker's
 `MAX_VERTICAL`, `MAX_LEFTHALF`, ...); choosing the same kind again goes back to where the window was; moving or
-resizing it by hand forgets that. A tiled window's Maximize is `maximize_column`.
+resizing it by hand forgets that. A tiled window's Maximize is `maximize_column`. A maximized window that moves to
+another monitor or workspace of another monitor takes the same share there.
+
+- **Central** puts the window, at the size it had before, in the middle of the work area (shrunk if it does not fit).
+- **Tiled** (Window Maker's MAXIMUS) grows the window up to the floating windows around it: first up and down, then
+  left and right. Windows that already lie on it limit nothing. Unlike Window Maker, going from "Tiled" to another
+  kind and back does not return to the tiled frame by itself.
+
+| Option (default) | Window Maker | What it does |
+|---|---|---|
+| `drag_maximized_window` (`"move"`) | `DragMaximizedWindow` | dragging a maximized window: `move` (stays maximized), `restore_geometry` (old size, under the pointer), `unmaximize` (keeps the size), `no_move` |
+| `move_half_maximized_between_screens` (`false`) | `MoveHalfMaximizedWindowsBetweenScreens` | the same half again moves the window to the monitor on that side, as the opposite half |
+| `alternative_half_maximized` (`false`) | `AlternativeHalfMaximized` | the same kind again does not restore (except Maximize); left + right half give the whole area, two quarters of one side give that half |
 
 Shade rolls a floating window up to its title bar (the client is hidden, it keeps its size). A double click on the
 title bar does it, as in Window Maker; on a tiled window a double click maximizes its column instead.
@@ -49,7 +66,7 @@ title bar does it, as in Window Maker; on a tiled window a double click maximize
 The same operations as commands for `bind(...)` (none bound by default, as in Window Maker; see the commented
 examples in `default_config.lua`): `maximize_window`, `maximize_vertical`, `maximize_horizontal`,
 `maximize_left_half`, `maximize_right_half`, `maximize_top_half`, `maximize_bottom_half`, `maximize_top_left`,
-`maximize_top_right`, `maximize_bottom_left`, `maximize_bottom_right`, `shade_window`.
+`maximize_top_right`, `maximize_bottom_left`, `maximize_bottom_right`, `maximize_central`, `maximize_tiled`, `shade_window`.
 
 With `window_snapping = true` (Window Maker's `WindowSnapping`, off by default) a floating window that is dropped with
 the pointer on a screen edge takes that half of the work area, in a corner that quarter; an outline shows it while you
@@ -66,8 +83,7 @@ cursor shows there too.
 `NoTitlebar` and `NoResizebar` in WMWindowAttributes turn the parts off for one application. Fullscreen windows and
 DockApps have no frame.
 
-Not in the window menu: Resize/Move, Select, Attributes..., Launch, Kill, Keep on top / Keep at bottom (there is no
-such layer yet).
+Not in the window menu: Resize/Move, Select, Attributes..., Launch.
 
 `NoTitlebar`, `NoResizebar`, `NoCloseButton`, `NoMiniaturizeButton` (and `NoMiniaturizable`) work.
 

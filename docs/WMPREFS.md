@@ -22,7 +22,7 @@ Pages that exist, with the `config.lua` keys they edit:
 | Section | Keys |
 |---|---|
 | Window Focus | `focus_follows_mouse`, `center_focused_column` |
-| Window Handling | three tabs. **Layout**: `window_layout` (classic / scrolling), `window_placement`, `classic_border`. **Scrolling**: `new_window`, `animations`, `gap`, `outer_gap`, `min_window_size`. **Title Bars**: `titlebar`, `resizebar`, `title_justify`, `title_clearance`, `title_min_height`, `title_max_height`, `grab_margin` |
+| Window Handling | four tabs. **Layout**: `window_layout` (classic / scrolling), `window_placement`, `classic_border`. **Scrolling**: `new_window`, `animations`, `gap`, `outer_gap`, `min_window_size`. **Title Bars**: `titlebar`, `resizebar`, `title_justify`, `title_clearance`, `title_min_height`, `title_max_height`, `grab_margin`. **Maximize**: `drag_maximized_window`, `move_half_maximized_between_screens`, `alternative_half_maximized` |
 | Workspace | `workspace_count`, `workspace_names`, `default_column_width`, `width_step`, `width_presets` |
 | Appearance | three tabs. **Window Border**: `border_width`, `border_focused`, `border_unfocused`, `border_floating` with a preview. **Title Bar**: the seven colours of Window Maker's title bar and resize bar (`title_*_back`, `title_*_text`, `resizebar_back`). **Theme**: `theme` |
 | Mouse | `mouse_mod` (any combination), `drag_threshold`, `floating_size`, `window_snapping`, `snap_top_maximizes` |

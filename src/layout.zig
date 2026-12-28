@@ -309,7 +309,7 @@ pub fn initFloatRect(win: *Window, out: *const Output, cfg: *const config.Config
 /// `window_layout = "classic"`: the first position of a floating window, by
 /// Window Maker's rules (placement.zig). The frame (title bar, border, resize
 /// bar) is what is placed; `float_rect` is the client area inside it.
-fn placeClassic(ws: *Workspace, win: *Window, cfg: *const config.Config) void {
+pub fn placeClassic(ws: *Workspace, win: *Window, cfg: *const config.Config) void {
     const out = ws.output;
     const work = out.workArea();
     const bw = win.borderWidth(cfg);
@@ -349,6 +349,8 @@ fn placeClassic(ws: *Workspace, win: *Window, cfg: *const config.Config) void {
         .cascade => .cascade,
         .random => .random,
         .center => .center,
+        // The user places it (placing.zig); this is where Escape puts it.
+        .manual => .auto,
     };
     const seed = (@as(u64, @intCast(@intFromPtr(win))) *% 0x9e3779b97f4a7c15) +% ws.cascade_index;
     const pos = placement.place(

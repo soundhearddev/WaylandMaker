@@ -83,6 +83,8 @@ const other_labels = [_]struct { kind: types.MaxKind, label: []const u8 }{
     .{ .kind = .top_right, .label = "Top right" },
     .{ .kind = .bottom_left, .label = "Bottom left" },
     .{ .kind = .bottom_right, .label = "Bottom right" },
+    .{ .kind = .central, .label = "Central" },
+    .{ .kind = .tiled, .label = "Tiled" },
 };
 
 /// The menu of `win`. Everything is allocated from `a` (an arena that lives

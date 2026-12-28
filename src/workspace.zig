@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const types = @import("types.zig");
+const action = @import("action.zig");
 const layout = @import("layout.zig");
 
 const Window = types.Window;
@@ -370,6 +371,8 @@ pub fn moveToWorkspace(wm: *WindowManager, win: *Window, dest: *Workspace) !void
         placeFloating(dest, win);
         win.float_rect = rect;
         win.has_float_rect = had_rect;
+        // A maximized window takes the same share of the other monitor.
+        if (src.output != dest.output) action.fitMaximized(wm, win);
     } else {
         try placeTiled(wm, dest, win);
         if (keep_width > 0) {

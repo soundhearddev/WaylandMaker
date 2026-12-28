@@ -324,6 +324,8 @@ pub fn run(wm: *WindowManager, cmd: Command) void {
         .maximize_top_right => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .top_right }),
         .maximize_bottom_left => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .bottom_left }),
         .maximize_bottom_right => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .bottom_right }),
+        .maximize_central => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .central }),
+        .maximize_tiled => if (focusedWindow(wm)) |w| windowOp(wm, w, .{ .maximize = .tiled }),
         .shade_window => if (focusedWindow(wm)) |w| windowOp(wm, w, .shade),
 
         // ---- focus ------------------------------------------------------------
@@ -669,8 +671,32 @@ fn maximizeWindow(wm: *WindowManager, w: *Window, kind: types.MaxKind) void {
     const out = ws.output;
     const cfg = &wm.cfg;
 
-    // The same kind again: back to what it was.
-    if (w.max_kind) |cur| if (cur == kind) {
+    // The same half again: on to the monitor on that side, as its other half.
+    if (cfg.move_half_maximized_between_screens and w.max_kind == kind) {
+        const across: ?struct { dir: monitors.Direction, kind: types.MaxKind } = switch (kind) {
+            .left_half => .{ .dir = .left, .kind = .right_half },
+            .right_half => .{ .dir = .right, .kind = .left_half },
+            .top_half => .{ .dir = .up, .kind = .bottom_half },
+            .bottom_half => .{ .dir = .down, .kind = .top_half },
+            else => null,
+        };
+        if (across) |x| if (types.outputToward(wm, out, x.dir)) |target| {
+            w.home = .{};
+            w.max_kind = x.kind; // moveToWorkspace fits it to the new monitor
+            workspace.moveToWorkspace(wm, w, target.ws()) catch |err| {
+                w.max_kind = kind;
+                log.warn("cannot move window to the other output: {t}", .{err});
+                return;
+            };
+            wm.active_output = target;
+            wm.focus_request = w;
+            wm.follow_request = true;
+            return;
+        };
+    }
+
+    const want = maxgeom.next(w.max_kind, kind, cfg.alternative_half_maximized) orelse {
+        // Back to what it was.
         w.float_rect = w.max_restore;
         w.has_float_rect = true;
         w.max_kind = null;
@@ -684,20 +710,57 @@ fn maximizeWindow(wm: *WindowManager, w: *Window, kind: types.MaxKind) void {
             .h = w.target.h,
         };
     }
+    w.max_kind = want;
+    w.shaded = false;
+    fitMaximized(wm, w);
+}
+
+/// The frame around the client area `r` of `w` (title bar, border, resize bar).
+fn frameAround(cfg: *const config.Config, w: *const Window, r: types.Rect) maxgeom.Box {
+    const bw = w.borderWidth(cfg);
+    const th = titlebar.top(cfg, w);
+    return .{
+        .x = r.x - bw,
+        .y = r.y - th - bw,
+        .w = r.w + 2 * bw,
+        .h = r.h + th + titlebar.bottom(cfg, w) + 2 * bw,
+    };
+}
+
+/// Give a maximized floating window the room its `max_kind` stands for, on the
+/// output it is on now.
+pub fn fitMaximized(wm: *WindowManager, w: *Window) void {
+    const kind = w.max_kind orelse return;
+    if (w.mode != .floating) return;
+    const ws = w.workspace orelse return;
+    const out = ws.output;
+    const cfg = &wm.cfg;
+    const work = out.workArea();
+    const area: maxgeom.Box = .{ .x = work.x - out.rect.x, .y = work.y - out.rect.y, .w = work.w, .h = work.h };
+
+    // "Central" and "Tiled" start from the size before; the others from now.
+    const from_restore = kind == .central or kind == .tiled or !w.has_float_rect;
+    const cur = frameAround(cfg, w, if (from_restore) w.max_restore else w.float_rect);
+
+    var f = maxgeom.frame(kind, area, cur);
+    if (kind == .tiled) {
+        var buf: [64]maxgeom.Box = undefined;
+        var n: usize = 0;
+        var it = wm.windows.first();
+        while (it) |o| : (it = types.nextWindow(o, wm)) {
+            if (o == w or o.closed or o.mode != .floating or !o.has_float_rect or n >= buf.len) continue;
+            const ows = o.workspace orelse continue;
+            if (ows.output != out or (ows != ws and !o.isOmnipresent())) continue;
+            buf[n] = frameAround(cfg, o, o.float_rect);
+            if (o.shaded) buf[n].h = titlebar.top(cfg, o) + 2 * o.borderWidth(cfg);
+            n += 1;
+        }
+        f = maxgeom.tiled(area, cur, buf[0..n]);
+    }
 
     const bw = w.borderWidth(cfg);
     const th = titlebar.top(cfg, w);
     const rb = titlebar.bottom(cfg, w);
-    const cur_rect = if (w.has_float_rect) w.float_rect else w.max_restore;
-    const work = out.workArea();
-    const area: maxgeom.Box = .{ .x = work.x - out.rect.x, .y = work.y - out.rect.y, .w = work.w, .h = work.h };
-    const cur: maxgeom.Box = .{
-        .x = cur_rect.x - bw,
-        .y = cur_rect.y - th - bw,
-        .w = cur_rect.w + 2 * bw,
-        .h = cur_rect.h + th + rb + 2 * bw,
-    };
-    const f = maxgeom.frame(kind, area, cur);
     w.float_rect = .{
         .x = f.x + bw,
         .y = f.y + bw + th,
@@ -705,8 +768,6 @@ fn maximizeWindow(wm: *WindowManager, w: *Window, kind: types.MaxKind) void {
         .h = @max(1, f.h - 2 * bw - th - rb),
     };
     w.has_float_rect = true;
-    w.max_kind = kind;
-    w.shaded = false;
 }
 
 fn toggleStacking(w: *Window, level: types.Stacking) void {

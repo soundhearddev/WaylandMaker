@@ -9,8 +9,8 @@
 | Flight recorder | always on (info and up); `WMAKER_TRACE=1` adds `debug` | the last 256 log lines, in memory, independent of the filter |
 | State dump | `pkill -USR1 wmaker-wl` | `$XDG_RUNTIME_DIR/wmaker-wl-state.txt` (else `/tmp`): outputs, monitors, workspaces, columns, windows, seats, rules, invariants, perf table, recent log lines |
 | Crash dump | automatic, on a Zig panic | the message (`wmaker-wl: crash: ...`), then the same state dump as above, then the stack trace, on stderr (`session.log`, the journal) |
-| Perf probes | in the dump | for `manage`, `layout`, `render`, `checks`, `monitors`: count, mean, p50/p95/p99, max |
-| Stutter warning | automatic | a manage sequence over 8 ms is logged as `warn(perf)`, at most once a second |
+| Perf probes | in the dump | for `manage`, `layout`, `render`, `checks`, `monitors`, per window `configure` and `place`, and the scene parts `dock_ui`, `mini_ui`, `menu_ui`: count, mean, p50/p95/p99, max |
+| Stutter warning | automatic | a manage sequence over 8 ms is logged as `warn(perf)`, at most once a second, with the part that took most of it and the slowest window |
 
 `WMAKER_LOG` takes a list of rules separated by commas or blanks. A bare level sets the default for all
 scopes, `SCOPE=LEVEL` overrides it for one scope (the last rule for a scope wins). Levels are `off`,

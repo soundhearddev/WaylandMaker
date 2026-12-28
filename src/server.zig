@@ -493,9 +493,13 @@ pub const Server = struct {
         var mit = server.monitors.iterator(.forward);
         while (mit.next()) |m| m.applyRule();
         // The Dock shows what the pass decided (tiles, workspace, config).
+        const dock_span = perf.start(server.wm.io, .dock_ui);
         server.dock_ui.update();
+        _ = perf.stop(server.wm.io, dock_span);
         // The miniaturize outline, as far as the clock has got.
+        const mini_span = perf.start(server.wm.io, .mini_ui);
         server.mini_ui.update();
+        _ = perf.stop(server.wm.io, mini_span);
         // Something still moves: the next pass runs at the start of the next
         // frame (Monitor.onFrame), so what is shown is computed for that
         // frame and not one frame old. Nothing runs once it ends.

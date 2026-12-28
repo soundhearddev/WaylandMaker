@@ -14,10 +14,11 @@
         [TITLEBAR.md](TITLEBAR.md); not compiled yet either. Still missing from Window Maker's menu: Resize/Move,
         Select, Attributes..., Launch. (Kill and Keep on top / at bottom are there; not run with real windows yet.)
   - [x] Snap to the screen edge (`window_snapping`, `snap_top_maximizes`, `snap.zig`); not run with a real pointer.
-  - [ ] `DragMaximizedWindow`, half-maximized windows moving between screens, `AlternativeHalfMaximized`, "Central" and "Tiled" (MAXIMUS) of "Other maximization".
+  - [x] `DragMaximizedWindow`, half-maximized windows moving between screens, `AlternativeHalfMaximized`, "Central" and
+        "Tiled" (MAXIMUS) of "Other maximization" (see [TITLEBAR.md](TITLEBAR.md)); not compiled or run yet.
   - [ ] Title bar styles `old` and `next` (`TitleBarStyle`), gradient / pixmap textures, themes for the title colours,
         title bar for DockApps never (as in Window Maker).
-  - [ ] `window_placement = "manual"` (click the place).
+  - [x] `window_placement = "manual"` (click the place, `placing.zig`); not compiled or run yet.
   - [x] Right / middle click on a title bar (window menu, window list), mouse wheel on it (up shades, down
         unshades); not compiled or run yet.
   - [ ] Pushed-button look and the `PTitleBack` ("persistent focus") state need a look with real windows.
@@ -54,15 +55,16 @@
 - [ ] **Window menus** (the root menu and the window list are done): the title bars exist now, see the sub-list of "Window layout and title bars" above.
 
 - [x] Detect mirrored monitors and treat them as one (`outputs.updateMirrors`, `Output.mirror`, see [MONITORS.md](MONITORS.md);
-      tested on the model only). Still open: layer-shell panels that sit on the mirror output are not merged with those
-      of the leading one.
+      tested on the model only). Panels on the mirror now take room on the leading monitor too (not compiled or run yet).
 - [ ] `wlr-output-management` (kanshi, wlr-randr). Done without it: `monitor()` rules set `mode`, `scale`, `x`/`y` and on/off directly (`output.zig`, not run). Still to do: the protocol, instead of only running
       an external command (kanshi, wlr-randr) from `monitor_profile`.
 - [ ] Test hotplug against real plugging and unplugging. The model side is tested
       (debouncing, rules, windows returning). What needs checking is the order of the wlroots events.
 
 - [ ] Measure Manage + Render p50/p99 with real clients, at 1, 10, and 50 windows, with and without animations. Current benchmarks only cover model-level performance in Debug builds.
-- [ ] Add per-window probes for `applyManage` / `applyRender` and probes for `Ui.sync`, so 8 ms warnings can be traced to their source.
+- [x] Add per-window probes for `applyManage` / `applyRender` and probes for `Ui.sync`, so 8 ms warnings can be traced to their source.
+      Probes `configure`, `place`, `layout`, and `dock_ui` / `mini_ui` / `menu_ui` (the former `Ui.sync`); the warning
+      names the biggest part and the slowest window. Not compiled or run yet.
 - [x] Benchmark all configurations in `ReleaseFast` and `ReleaseSafe`. Debug timings are not representative of real-world frame performance.
       Both modes run the whole model benchmark (`zig build bench -Doptimize=ReleaseSafe|ReleaseFast`); the comparison
       is under "Compare build configurations".
@@ -150,7 +152,8 @@
 - [ ] **Packages**: `flake.nix` and `manifest.scm` are development shells only. Add a Nix package
       and NixOS module (`services.displayManager.sessionPackages`), a Guix package
 
-- [ ] `ext-session-lock` (screen locker), idle notify and inhibit, `xdg-activation`
+- [x] `ext-session-lock` (screen locker, `lock.zig`), idle notify and inhibit, `xdg-activation` (`protocols.zig`); in the
+      code, not run.
 - [ ] Screen capture (`ext-image-copy-capture`, screencopy) for `grim` and screen sharing, and the
       matching portal; until then `wmaker-wl-portals.conf` only knows the GTK backend
 - [ ] `wlr-output-management`, `wlr-foreign-toplevel-management`, gamma control (pointer constraints and relative pointer are in `cursor.zig`, not run)

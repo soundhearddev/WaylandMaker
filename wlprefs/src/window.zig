@@ -679,6 +679,7 @@ pub const Window = struct {
                 "window_layout",  "window_placement", "classic_border",    "new_window",       "gap",
                 "outer_gap",      "min_window_size",  "titlebar",          "resizebar",        "title_justify",
                 "title_clearance", "title_min_height", "title_max_height", "grab_margin",
+                "drag_maximized_window", "move_half_maximized_between_screens", "alternative_half_maximized",
             },
             .workspace => &.{ "workspace_count", "workspace_names", "workspace_wrap", "default_column_width", "width_step", "width_presets" },
             .appearance => &.{
@@ -1055,7 +1056,8 @@ pub const Window = struct {
         while (i <= Category.all.len) : (i += 1) {
             win.selected = if (i == 0) null else Category.all[i - 1];
             const tab_count: u8 = if (win.selected) |cat| switch (cat) {
-                .window_handling, .appearance => 3,
+                .window_handling => 4,
+                .appearance => 3,
                 else => 1,
             } else 1;
             var t: u8 = 0;

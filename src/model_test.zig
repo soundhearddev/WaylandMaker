@@ -1018,6 +1018,9 @@ test "wlprefs defaults are the compositor's defaults" {
     try std.testing.expectEqual(cfg.drag_threshold, d.drag_threshold);
     try std.testing.expectEqualStrings(@tagName(cfg.window_layout), @tagName(d.window_layout));
     try std.testing.expectEqualStrings(@tagName(cfg.window_placement), @tagName(d.window_placement));
+    try std.testing.expectEqualStrings(@tagName(cfg.drag_maximized_window), @tagName(d.drag_maximized_window));
+    try std.testing.expectEqual(cfg.move_half_maximized_between_screens, d.move_half_maximized_between_screens);
+    try std.testing.expectEqual(cfg.alternative_half_maximized, d.alternative_half_maximized);
     try std.testing.expectEqual(cfg.classic_border, d.classic_border);
     try std.testing.expectEqual(cfg.grab_margin, d.grab_margin);
     try std.testing.expectEqual(cfg.titlebar, d.titlebar);
@@ -1100,6 +1103,9 @@ test "everything wlprefs writes is read back by the compositor with the same val
     s.font_dock.set("Sans 9");
     s.window_layout = .scrolling;
     s.window_placement = .smart;
+    s.drag_maximized_window = .no_move;
+    s.move_half_maximized_between_screens = true;
+    s.alternative_half_maximized = true;
     s.classic_border = true;
     s.grab_margin = 11;
     s.titlebar = false;

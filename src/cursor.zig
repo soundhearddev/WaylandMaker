@@ -28,6 +28,7 @@ const types = model.types;
 const backend = @import("backend.zig");
 const keys = @import("keys.zig");
 const pointer_op = @import("pointer_op.zig");
+const placing = @import("placing.zig");
 const manage = @import("manage.zig");
 const titlebar = @import("titlebar.zig");
 
@@ -73,6 +74,9 @@ pub const Cursor = struct {
     op_x: f64 = 0,
     op_y: f64 = 0,
     op_button: u32 = 0,
+    /// The button whose press put a window down (placing.zig); its release
+    /// is the window manager's too.
+    placing_button: ?u32 = null,
     /// A press on a button of a title bar, until the button is let go.
     deco_press: ?DecoPress = null,
     /// Which resize image the frame put on the pointer (so it is set once).
@@ -576,6 +580,17 @@ pub const Cursor = struct {
             }
         }
 
+        // So does a window that is being placed (`window_placement = "manual"`).
+        if (wm.placing != null and !server.lock.locked) {
+            if (!c.image_default) {
+                c.wlr_cursor.setXcursor(c.xcursor, "default");
+                c.image_default = true;
+            }
+            server.seat.pointerNotifyClearFocus();
+            server.manageOnFrame();
+            return;
+        }
+
         // A title-bar button that is held follows the pointer: pushed in while
         // the pointer is over it, up again when it leaves.
         if (c.deco_press) |dp| {
@@ -698,6 +713,19 @@ pub const Cursor = struct {
         // The Dock takes presses on its tiles, and the release of a press it
         // took, wherever the pointer is by then. Clients never see either.
         const pressed = event.state == .pressed;
+        // A window being placed takes the next click, wherever it is.
+        if (c.placing_button) |b| if (!pressed and event.button == b) {
+            c.placing_button = null;
+            c.buttons_down -|= 1;
+            return;
+        };
+        if (pressed and wm.placing != null and !server.lock.locked) {
+            c.placing_button = event.button;
+            c.buttons_down += 1;
+            placing.commit(wm);
+            backend.manageDirty(wm.obj);
+            return;
+        }
         // An open menu takes every button: a click on a row acts, one away
         // from it closes the menu and goes no further.
         if (server.menu_ui.button(c.wlr_cursor.x, c.wlr_cursor.y, event.button, pressed)) {

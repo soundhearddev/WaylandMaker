@@ -396,6 +396,10 @@ pub const Output = struct {
     rect: Rect = .{},
     /// Area not covered by layer-shell exclusive zones (bars, docks).
     usable: ?Rect = null,
+    /// What layer-shell panels on the mirrors of this output take away, per
+    /// edge (manage.prepareOutputs). Both show the same pixels, so windows
+    /// must stay clear of those panels as well.
+    mirror_insets: Insets = .{},
     /// Space taken by wmaker-wl's own Dock (ui.zig keeps this current).
     /// Subtracted from the area windows may occupy, see `workArea`.
     reserved: Insets = .{},
@@ -417,10 +421,28 @@ pub const Output = struct {
         return o.rect.w > 0 and o.rect.h > 0;
     }
 
+    /// What layer-shell bars leave free, here and on the mirrors: per edge
+    /// the larger of the two.
+    fn layerArea(o: *const Output) Rect {
+        const u = o.usable orelse o.rect;
+        const m = o.mirror_insets;
+        if (m.left == 0 and m.right == 0 and m.top == 0 and m.bottom == 0) return u;
+        const left = @max(u.x - o.rect.x, m.left);
+        const top = @max(u.y - o.rect.y, m.top);
+        const right = @max(o.rect.x + o.rect.w - (u.x + u.w), m.right);
+        const bottom = @max(o.rect.y + o.rect.h - (u.y + u.h), m.bottom);
+        return .{
+            .x = o.rect.x + left,
+            .y = o.rect.y + top,
+            .w = @max(1, o.rect.w - left - right),
+            .h = @max(1, o.rect.h - top - bottom),
+        };
+    }
+
     /// Rectangle windows may occupy: the area left by layer-shell bars,
     /// minus whatever our own Dock reserves.
     pub fn workArea(o: *const Output) Rect {
-        const base = o.usable orelse o.rect;
+        const base = o.layerArea();
         const r = o.reserved;
         const st = o.struts;
         return .{
@@ -435,7 +457,7 @@ pub const Output = struct {
     /// floating window may be moved over. Layer-shell bars and the user's
     /// struts still keep their room.
     pub fn areaUnderDock(o: *const Output) Rect {
-        const base = o.usable orelse o.rect;
+        const base = o.layerArea();
         const st = o.struts;
         return .{
             .x = base.x + st.left,
@@ -499,6 +521,9 @@ pub const Seat = struct {
     /// Cumulative pointer delta since the op started.
     op_dx: i32 = 0,
     op_dy: i32 = 0,
+    /// The maximized window under a `move` has left its place
+    /// (`drag_maximized_window`).
+    op_max_dragged: bool = false,
     /// Window geometry captured at op start (output-local floating rect).
     op_start_rect: Rect = .{},
     /// A tiled window being dragged has not detached yet.
@@ -624,6 +649,17 @@ pub const WindowManager = struct {
     /// not from the keyboard: `warp_mouse_to_focus` must not move the pointer
     /// then. Cleared at the end of every manage pass.
     focus_by_pointer: bool = false,
+
+    /// Time the parts of a pass (perf.zig). Only with a real `io`: tests and
+    /// the benchmark leave it off.
+    probes: bool = false,
+
+    /// `window_placement = "manual"`: the new window that follows the pointer,
+    /// and where it goes on Escape (placing.zig).
+    placing: ?*Window = null,
+    placing_has_fallback: bool = false,
+    placing_fallback: Rect = .{},
+    placing_fallback_output: ?*Output = null,
 };
 
 // ============================================================================
@@ -764,6 +800,9 @@ pub const Command = union(enum) {
     maximize_top_right,
     maximize_bottom_left,
     maximize_bottom_right,
+    /// Window Maker's "Central" and "Tiled".
+    maximize_central,
+    maximize_tiled,
     /// Roll the focused floating window up to its title bar and down again.
     shade_window,
 };

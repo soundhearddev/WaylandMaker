@@ -411,7 +411,7 @@ pub fn focus(c: *Ctx, ox: i32, oy: i32, s: *Settings) void {
 /// Window Handling: three tabs. The layout and where a classic window opens;
 /// what only the strip has; Window Maker's title bar.
 pub fn windowHandling(c: *Ctx, ox: i32, oy: i32, s: *Settings, tab: *u8) void {
-    if (c.tabs(ox + 20, oy + 2, 480, &.{ "Layout", "Scrolling", "Title Bars" }, tab)) return;
+    if (c.tabs(ox + 20, oy + 2, 480, &.{ "Layout", "Scrolling", "Title Bars", "Maximize" }, tab)) return;
     switch (tab.*) {
         0 => {
             c.frame(ox + 20, oy + 32, 480, 62, "Window layout");
@@ -428,6 +428,7 @@ pub fn windowHandling(c: *Ctx, ox: i32, oy: i32, s: *Settings, tab: *u8) void {
             if (c.radio(ox + 330, oy + 142, "cascade", wp == .cascade)) wp = .cascade;
             if (c.radio(ox + 40, oy + 162, "random", wp == .random)) wp = .random;
             if (c.radio(ox + 190, oy + 162, "centered", wp == .center)) wp = .center;
+            if (c.radio(ox + 330, oy + 162, "manual", wp == .manual)) wp = .manual;
             s.window_placement = wp;
             c.checkbox(ox + 40, oy + 186, "Draw a border around windows", &s.classic_border);
             c.hint(ox + 20, oy + 214, "Keys can be bound for one layout: Keyboard Shortcuts, \"Active in\".");
@@ -446,7 +447,7 @@ pub fn windowHandling(c: *Ctx, ox: i32, oy: i32, s: *Settings, tab: *u8) void {
             c.stepInt(ox + 40, oy + 162, "Gap to screen edge:", &s.outer_gap, 0, 64, 1);
             c.stepInt(ox + 40, oy + 188, "Minimum window size (px):", &s.min_window_size, 40, 600, 10);
         },
-        else => {
+        2 => {
             c.frame(ox + 20, oy + 32, 480, 100, "Window frame");
             c.checkbox(ox + 40, oy + 54, "Title bar on every window (miniaturize and close buttons)", &s.titlebar);
             c.checkbox(ox + 40, oy + 76, "Resize bar under floating windows", &s.resizebar);
@@ -462,6 +463,19 @@ pub fn windowHandling(c: *Ctx, ox: i32, oy: i32, s: *Settings, tab: *u8) void {
             c.stepIntW(ox + 264, oy + 160, 100, "Min height:", &s.title_min_height, 0, 200, 1);
             c.stepIntW(ox + 34, oy + 184, 100, "Max height:", &s.title_max_height, 0, 10000, 50);
             c.stepIntW(ox + 264, oy + 184, 100, "Grab margin:", &s.grab_margin, 0, 32, 1);
+        },
+        else => {
+            c.frame(ox + 20, oy + 32, 480, 106, "Dragging a maximized window");
+            var dm = s.drag_maximized_window;
+            if (c.radio(ox + 40, oy + 54, "move it, it stays maximized", dm == .move)) dm = .move;
+            if (c.radio(ox + 40, oy + 74, "give it its old size again", dm == .restore_geometry)) dm = .restore_geometry;
+            if (c.radio(ox + 40, oy + 94, "keep the size, no longer maximized", dm == .unmaximize)) dm = .unmaximize;
+            if (c.radio(ox + 40, oy + 114, "do not move it", dm == .no_move)) dm = .no_move;
+            s.drag_maximized_window = dm;
+
+            c.frame(ox + 20, oy + 144, 480, 70, "Half maximized windows");
+            c.checkbox(ox + 40, oy + 166, "Same half again: move to the next monitor", &s.move_half_maximized_between_screens);
+            c.checkbox(ox + 40, oy + 188, "Combine halves and quarters (alternative)", &s.alternative_half_maximized);
         },
     }
 }

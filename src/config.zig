@@ -153,9 +153,21 @@ pub const WindowLayout = enum {
     classic,
 };
 
+/// What dragging a maximized floating window does (Window Maker's
+/// `DragMaximizedWindow`).
+pub const DragMaximized = enum {
+    /// It moves and stays maximized: unmaximize still leads back.
+    move,
+    /// It takes its old size again, under the pointer.
+    restore_geometry,
+    /// It keeps its size and is no longer maximized.
+    unmaximize,
+    /// It cannot be dragged.
+    no_move,
+};
+
 /// Where a new floating window opens in the `classic` layout. Window Maker's
-/// `WindowPlacement` (placement.c) without `manual`, which asks the user to
-/// click the place.
+/// `WindowPlacement` (placement.c).
 pub const WindowPlacement = enum {
     /// In the middle if nothing lies there, else the first free place, else cascaded.
     auto,
@@ -166,6 +178,8 @@ pub const WindowPlacement = enum {
     random,
     /// In the middle; when it does not fit, like `auto`.
     center,
+    /// It follows the pointer until a click; Escape places it like `auto`.
+    manual,
 };
 
 /// Where the title of a window stands in its title bar (`title_justify`).
@@ -350,6 +364,13 @@ pub const Config = struct {
     window_snapping: bool = false,
     /// The top edge maximizes instead of taking the top half.
     snap_top_maximizes: bool = false,
+    /// Window Maker's `DragMaximizedWindow`.
+    drag_maximized_window: DragMaximized = .move,
+    /// Window Maker's `MoveHalfMaximizedWindowsBetweenScreens`: the same half
+    /// asked for again sends the window to the monitor on that side.
+    move_half_maximized_between_screens: bool = false,
+    /// Window Maker's `AlternativeHalfMaximized` (maxgeom.next).
+    alternative_half_maximized: bool = false,
     /// Window Maker's `SnapEdgeDetect` / `SnapCornerDetect`, in pixels.
     snap_edge_detect: i32 = 1,
     snap_corner_detect: i32 = 10,

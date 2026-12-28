@@ -19,6 +19,7 @@
 // menus (dock_menu.zig): choosing a row there calls `DockUi.menuCommand`.
 
 const std = @import("std");
+const perf = @import("perf.zig");
 const log = std.log.scoped(.menu);
 
 const wlr = @import("wlroots");
@@ -301,6 +302,8 @@ pub const MenuUi = struct {
     /// Bring the scene in line with the model: levels that appeared, moved,
     /// changed or went away.
     pub fn sync(ui: *MenuUi) void {
+        const span = perf.start(ui.server.wm.io, .menu_ui);
+        defer _ = perf.stop(ui.server.wm.io, span);
         const levels = ui.menu.levels.items;
         const gpa = ui.server.gpa;
         // One slot per level; a closed menu has none.

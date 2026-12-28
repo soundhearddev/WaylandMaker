@@ -13,6 +13,8 @@ const xkb = @import("xkbcommon");
 
 const model = @import("model.zig");
 const manage = @import("manage.zig");
+const placing = @import("placing.zig");
+const backend = @import("backend.zig");
 const keys = @import("keys.zig");
 const sysmap = @import("sysmap.zig");
 
@@ -252,6 +254,14 @@ pub const Keyboard = struct {
 
         // Locked: no bind acts (not even one that would unlock by a command).
         if (server.lock.locked) return false;
+
+        // Escape ends a manual placement (`window_placement = "manual"`).
+        if (server.wm.placing != null) for (syms.slice()) |sym| {
+            if (sym != 0xff1b) continue; // XK_Escape
+            placing.cancel(server.wm);
+            backend.manageDirty(server.wm.obj);
+            return kb.consume(evdev);
+        };
 
         // An open menu takes every key (and eats it, so the release is not
         // passed on either).

@@ -45,6 +45,7 @@ pub fn begin(wm: *WindowManager, seat: *Seat, op: types.PointerOp, win: ?*Window
     seat.op_dy = 0;
     seat.op_detached = false;
     seat.op_lock_x = false;
+    seat.op_max_dragged = false;
     seat.op_button_down = true;
 
     // Which corner a resize pulls on: the one nearest the pointer. A
@@ -113,7 +114,6 @@ fn snapshot(seat: *Seat, w: *Window) void {
     if (w.mode == .floating) {
         w.float_rect = seat.op_start_rect;
         w.has_float_rect = true;
-        w.max_kind = null; // moved or resized by hand: no longer "maximized"
     }
 }
 
@@ -139,16 +139,50 @@ fn applyOne(wm: *WindowManager, seat: *Seat) void {
                 return;
             }
             if (!detach(wm, seat, w)) return;
+            if (w.max_kind != null and !dragMaximized(wm, seat, w)) return;
             w.float_rect.x = seat.op_start_rect.x + seat.op_dx;
             w.float_rect.y = seat.op_start_rect.y + seat.op_dy;
             if (seat.op_state == .ending) snapWindow(wm, seat, w);
         },
         .resize => {
             if (!detach(wm, seat, w)) return;
+            // Resized by hand: no longer "maximized". A mere click keeps it.
+            if (seat.op_dx != 0 or seat.op_dy != 0) w.max_kind = null;
             w.float_rect = resizedRect(seat, w, wm.cfg.min_window_size);
             w.has_float_rect = true;
         },
     }
+}
+
+/// A maximized window is being moved: what `drag_maximized_window` says.
+/// False: it stays where it is (a mere click, or `no_move`).
+fn dragMaximized(wm: *WindowManager, seat: *Seat, w: *Window) bool {
+    if (!seat.op_max_dragged) {
+        // A click without motion changes nothing, whatever the threshold.
+        const moved = @abs(seat.op_dx) + @abs(seat.op_dy);
+        if (moved == 0 or moved < wm.cfg.drag_threshold) return false;
+        if (wm.cfg.drag_maximized_window == .no_move) return false;
+        seat.op_max_dragged = true;
+    }
+    switch (wm.cfg.drag_maximized_window) {
+        .move => {},
+        .no_move => return false,
+        .unmaximize => w.max_kind = null,
+        .restore_geometry => {
+            const out = (w.workspace orelse return false).output;
+            const start = seat.op_start_rect;
+            const old = w.max_restore;
+            // The grabbed point of the title bar stays under the pointer, at
+            // the same share of the width.
+            const press = seat.pointer_x - seat.op_dx - out.rect.x;
+            const into = std.math.clamp(press - start.x, 0, @max(start.w, 0));
+            const share = @divTrunc(@as(i64, into) * old.w, @max(start.w, 1));
+            seat.op_start_rect = .{ .x = press - @as(i32, @intCast(share)), .y = start.y, .w = old.w, .h = old.h };
+            w.float_rect = seat.op_start_rect;
+            w.max_kind = null;
+        },
+    }
+    return true;
 }
 
 const Snap = struct { out: *types.Output, kind: types.MaxKind };
@@ -161,6 +195,7 @@ fn snapTarget(wm: *WindowManager, seat: *const Seat) ?Snap {
     if (seat.op_state != .running and seat.op_state != .ending) return null;
     const w = seat.op_window orelse return null;
     if (w.mode != .floating or w.workspace == null or w.closed) return null;
+    if (w.max_kind != null and cfg.drag_maximized_window == .no_move) return null;
     if (@abs(seat.op_dx) + @abs(seat.op_dy) < cfg.drag_threshold) return null;
     const out = types.outputAt(wm, seat.pointer_x, seat.pointer_y) orelse return null;
     const r = out.rect;
@@ -195,7 +230,9 @@ fn snapWindow(wm: *WindowManager, seat: *Seat, w: *Window) void {
         wm.active_output = s.out;
     }
     // "Unmaximize" leads back to where the drag began, not to the screen edge.
-    w.float_rect = seat.op_start_rect;
+    // A window that stayed maximized while dragged keeps its older way back.
+    const back = if (w.max_kind != null) w.max_restore else seat.op_start_rect;
+    w.float_rect = back;
     w.has_float_rect = true;
     w.max_kind = null;
     action.windowOp(wm, w, .{ .maximize = s.kind });
