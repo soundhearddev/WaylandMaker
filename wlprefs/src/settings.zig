@@ -228,6 +228,8 @@ pub const Settings = struct {
     classic_border: bool = false,
     /// Pixels beside a title bar or resize bar that still grab it.
     grab_margin: i32 = 6,
+    window_snapping: bool = false,
+    snap_top_maximizes: bool = false,
 
     // ---- Window Maker's window frame
     titlebar: bool = true,
@@ -552,7 +554,7 @@ const bool_keys = .{
     "clip_on_top",            "clip_collapsed",       "focus_new_windows",  "workspace_wrap",
     "clip_scroll_workspaces", "dock_auto_raise",      "dock_single_click",  "dock_save_state",
     "clip_auto_collapse",     "clip_auto_raise",      "animations",         "classic_border",
-    "titlebar",               "resizebar",
+    "titlebar",               "resizebar",            "window_snapping",    "snap_top_maximizes",
 };
 
 const number_keys = .{
@@ -804,7 +806,7 @@ pub const keys = [_][]const u8{
     "titlebar",            "resizebar",            "title_justify",          "title_clearance",
     "title_min_height",    "title_max_height",     "title_focused_back",     "title_focused_text",
     "title_pfocused_back", "title_pfocused_text",  "title_unfocused_back",   "title_unfocused_text",
-    "resizebar_back",      "font_window_title",
+    "resizebar_back",      "font_window_title",    "window_snapping",        "snap_top_maximizes",
 };
 
 pub fn keyIndex(key: []const u8) ?usize {

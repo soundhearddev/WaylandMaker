@@ -49,7 +49,6 @@ test {
 
 /// linux/input-event-codes.h
 const btn_left = 0x110;
-const btn_middle = 0x112;
 
 /// What the tile showed last (to redraw only when it would change).
 const Shown = struct {
@@ -111,8 +110,7 @@ const State = struct {
     menu_dir: ?[]const u8 = null,
 
     /// Set from event callbacks, handled at the top of the loop.
-    want_renew: bool = false,
-    want_refresh: bool = false,
+    want_click: bool = false,
 
     running: bool = true,
     configured: bool = false,
@@ -272,8 +270,8 @@ fn tileView(state: *const State) face.View {
     };
 }
 
-fn buildMenu(state: *State) void {
-    menufile.build(&state.menu_text, &state.snap, krb.unixNow(), .{
+fn menuOpts(state: *const State) menufile.Opts {
+    return .{
         .name = state.opts.name,
         .auto_renew = state.auto_renew,
         .error_text = state.err[0..state.err_len],
@@ -285,7 +283,11 @@ fn buildMenu(state: *State) void {
         .prompt_cmd = state.opts.prompt_cmd,
         .exe = state.exe,
         .exe_path = state.exe_path,
-    });
+    };
+}
+
+fn buildMenu(state: *State) void {
+    menufile.build(&state.menu_text, &state.snap, krb.unixNow(), menuOpts(state));
 }
 
 var menu_fail_logged = false;
@@ -354,18 +356,11 @@ fn snapshotPrompt(state: *State, path: [:0]const u8) !void {
     defer state.alloc.free(px);
     // What a login looks like; `-n error` (the name) shows the failed one.
     var scr: term.Screen = .{};
-    scr.hint("$ kinit alice@EXAMPLE.ORG\r\n");
-    scr.feed("Password for alice@EXAMPLE.ORG: \r\n");
+    scr.feed("Password for alice@EXAMPLE.ORG: ");
     const failed = std.mem.eql(u8, state.opts.name, "error");
-    if (failed) {
-        scr.feed("kinit: Preauthentication failed while getting initial credentials\r\n");
-        scr.hint(prompt.retry_hint);
-    } else {
-        scr.cx = 0;
-        scr.cy = 1;
-        scr.feed("Password for alice@EXAMPLE.ORG: ");
-    }
-    prompt.render(draw.Surface.init(px, lay.w, lay.h), &state.font, .{ .scr = &scr, .cursor = !failed, .stars = if (failed) 0 else 7 });
+    if (failed) scr.feed("\r\nkinit: Preauthentication failed while getting initial credentials\r\n");
+    const view = prompt.compose(&scr, if (failed) .failed else .running, !failed, if (failed) 0 else 7, null, "alice@EXAMPLE.ORG");
+    prompt.render(draw.Surface.init(px, lay.w, lay.h), &state.font, view);
     writePpm(path, px, lay.w, lay.h) catch |err| {
         std.debug.print("wl-krb: cannot write {s}: {t}\n", .{ path, err });
         std.process.exit(1);
@@ -491,33 +486,42 @@ fn handlePending(state: *State) void {
         state.last_auto = 0;
         state.force = true;
     }
-    if (state.want_renew) {
-        state.want_renew = false;
-        // A click on the tile: renew now if that can work, else just look again.
-        if (state.sum.can_renew and !state.job.running()) {
+    if (state.want_click) {
+        state.want_click = false;
+        leftClick(state);
+    }
+}
+
+/// A left click on the tile does what `--left-click` says (default: nothing).
+fn leftClick(state: *State) void {
+    switch (state.opts.left_click) {
+        .none => {},
+        .refresh => {
+            log.info("click on the tile: reading the tickets again", .{});
+            state.force = true;
+        },
+        .renew => {
+            if (state.job.running() or !state.sum.can_renew) {
+                log.info("click on the tile: cannot renew now ({s})", .{if (state.job.running()) "a job is running" else "the ticket is not renewable"});
+                return;
+            }
             state.err_len = 0;
             log.info("click on the tile: renewing, running: {s}", .{state.opts.renew_cmd});
             if (!state.job.start(state.opts.renew_cmd)) {
                 setError(state, "cannot start /bin/sh");
                 log.err("cannot start /bin/sh", .{});
             }
-        } else if (!state.job.running() and (state.sum.level == .none or state.sum.level == .expired)) {
-            // No usable ticket: a click asks for a new one (the password window).
-            var q: [512]u8 = undefined;
-            var cmd: [640:0]u8 = undefined;
-            if (std.fmt.bufPrintZ(&cmd, "{s} --action new", .{menufile.shq(&q, state.exe_path)})) |line| {
-                log.info("click on the tile: no ticket, opening the password window", .{});
-                if (!state.job.start(line)) log.err("cannot start the password window", .{});
-            } else |_| {}
-        } else {
-            log.info("click on the tile: nothing to renew ({s}), reading the tickets again", .{if (state.job.running()) "a job is running" else "the ticket is not renewable"});
-        }
-        state.force = true;
-    }
-    if (state.want_refresh) {
-        log.info("middle click on the tile: reading the tickets again", .{});
-        state.want_refresh = false;
-        state.force = true;
+            state.force = true;
+        },
+        .password => {
+            if (state.job.running()) return;
+            // The same command line as the menu entry, with all its options.
+            var cmd: [1537]u8 = undefined;
+            const n = menufile.actionCmd(cmd[0..1536], .new, menuOpts(state)).len;
+            cmd[n] = 0;
+            log.info("click on the tile: opening the password window", .{});
+            if (!state.job.start(cmd[0..n :0])) log.err("cannot start the password window", .{});
+        },
     }
 }
 
@@ -667,7 +671,7 @@ fn seatListener(seat: *wl.Seat, event: wl.Seat.Event, state: *State) void {
                     return;
                 };
                 state.pointer = pointer;
-                log.debug("pointer found: clicks on the tile work (left = renew, middle = read again)", .{});
+                log.debug("pointer found: clicks on the tile work (see --left-click)", .{});
                 pointer.setListener(*State, pointerListener, state);
                 if (state.cursor_manager) |mgr| state.cursor_device = mgr.getPointer(pointer) catch null;
             }
@@ -676,14 +680,13 @@ fn seatListener(seat: *wl.Seat, event: wl.Seat.Event, state: *State) void {
     }
 }
 
-/// Only the left and middle click arrive here: the right click on a DockApp tile
-/// is the compositor's (its menu).
+/// The right click on a DockApp tile is the compositor's (its menu); of the
+/// others only the left one can be given a job (`--left-click`).
 fn pointerListener(_: *wl.Pointer, event: wl.Pointer.Event, state: *State) void {
     switch (event) {
         .enter => |e| if (state.cursor_device) |dev| dev.setShape(e.serial, .default),
         .button => |b| if (b.state == .pressed) switch (b.button) {
-            btn_left => state.want_renew = true,
-            btn_middle => state.want_refresh = true,
+            btn_left => state.want_click = true,
             else => {},
         },
         else => {},

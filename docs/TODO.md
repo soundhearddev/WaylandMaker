@@ -12,13 +12,14 @@
         new widgets are not compiled or looked at yet (`wlprefs --shot DIR` draws every tab).
   - [x] **Window menu** (right click on a title bar), **maximize** variants of a floating window, **shade**: see
         [TITLEBAR.md](TITLEBAR.md); not compiled yet either. Still missing from Window Maker's menu: Resize/Move,
-        Select, Attributes..., Launch, Kill, Keep on top / at bottom (needs layers).
-  - [ ] Snap to the screen edge (`SnapToTopMaximizesFullscreen`, `DragMaximizedWindow`), half-maximized windows moving
-        between screens, `AlternativeHalfMaximized`, "Central" and "Tiled" (MAXIMUS) of "Other maximization".
+        Select, Attributes..., Launch. (Kill and Keep on top / at bottom are there; not run with real windows yet.)
+  - [x] Snap to the screen edge (`window_snapping`, `snap_top_maximizes`, `snap.zig`); not run with a real pointer.
+  - [ ] `DragMaximizedWindow`, half-maximized windows moving between screens, `AlternativeHalfMaximized`, "Central" and "Tiled" (MAXIMUS) of "Other maximization".
   - [ ] Title bar styles `old` and `next` (`TitleBarStyle`), gradient / pixmap textures, themes for the title colours,
         title bar for DockApps never (as in Window Maker).
   - [ ] `window_placement = "manual"` (click the place).
-  - [ ] Right / middle click on a title bar, mouse wheel on it (Window Maker: window list, shade).
+  - [x] Right / middle click on a title bar (window menu, window list), mouse wheel on it (up shades, down
+        unshades); not compiled or run yet.
   - [ ] Pushed-button look and the `PTitleBack` ("persistent focus") state need a look with real windows.
 - [x] **Docks: space and overlap.** Pinned down with exhaustive model tests (every side, corner, `dock_offset`, screen
       size, and a Dock that changes side between two layouts, as on a reload), then fixed. One output only: the Dock and

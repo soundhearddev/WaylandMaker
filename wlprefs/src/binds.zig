@@ -74,7 +74,8 @@ pub fn scopeOf(a: std.mem.Allocator, raw: []const u8) !?Layout {
 
 /// Can `scopeOf` read it (without an allocator at hand)?
 fn scopeReadable(raw: []const u8) bool {
-    var buf: [96]u8 = undefined;
+    // Room for the list `unquote` grows (its first step alone is over 128 bytes).
+    var buf: [512]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const r = scopeOf(fba.allocator(), raw) catch return false;
     return r != null;

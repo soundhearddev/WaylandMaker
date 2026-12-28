@@ -83,6 +83,10 @@ pub const Restore = enum { tiled, floating };
 /// an icon, not a window: see dockhost.zig. Decided once by `dockhost.adopt`.
 pub const Role = enum { normal, dockapp };
 
+/// Window Maker's window level among the floating windows ("Keep on top",
+/// "Keep at bottom").
+pub const Stacking = enum { normal, top, bottom };
+
 pub const Window = struct {
     obj: *backend.Window,
     node: *backend.Node,
@@ -137,6 +141,9 @@ pub const Window = struct {
     /// Window Maker "Omnipresent": follows the user to every workspace.
     /// Only meaningful while floating (see isOmnipresent).
     sticky: bool = false,
+
+    /// Only meaningful while floating, like `sticky`.
+    stacking: Stacking = .normal,
 
     /// Window Maker attributes for this window's app_id (WMWindowAttributes).
     /// Refreshed whenever app_id/dimensions_hint/parent arrive. StartWorkspace

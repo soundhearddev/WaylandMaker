@@ -4,8 +4,9 @@
 //! what a row chooses (`decode`). No wlroots here.
 //!
 //! Rows, as in Window Maker: Maximize, Other maximization >, Miniaturize,
-//! Shade, Hide, Move To >, Options > (Omnipresent), Close. Not there: Resize/Move
-//! (keyboard moving), Select, Attributes..., Launch, Kill, Keep on top / at bottom.
+//! Shade, Hide, Move To >, Options > (Keep on top, Keep at bottom, Omnipresent),
+//! Close, Kill >. Not there: Resize/Move (keyboard moving), Select,
+//! Attributes..., Launch.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -25,6 +26,9 @@ const id_shade = id_base + 2;
 const id_hide = id_base + 3;
 const id_omnipresent = id_base + 4;
 const id_close = id_base + 5;
+const id_on_top = id_base + 6;
+const id_at_bottom = id_base + 7;
+const id_kill = id_base + 8;
 const id_other = id_base + 0x100; // + the MaxKind
 const id_workspace = id_base + 0x200; // + the workspace index
 
@@ -36,6 +40,7 @@ pub fn isWindowId(id: u32) bool {
 pub const Choice = union(enum) {
     op: action.WindowOp,
     close,
+    kill,
 };
 
 pub fn decode(id: u32) ?Choice {
@@ -46,6 +51,9 @@ pub fn decode(id: u32) ?Choice {
         id_hide => .{ .op = .hide },
         id_omnipresent => .{ .op = .omnipresent },
         id_close => .close,
+        id_kill => .kill,
+        id_on_top => .{ .op = .keep_on_top },
+        id_at_bottom => .{ .op = .keep_at_bottom },
         else => blk: {
             const kinds = @typeInfo(types.MaxKind).@"enum".fields.len;
             if (id >= id_other and id < id_other + kinds) {
@@ -134,15 +142,17 @@ pub fn build(a: Allocator, wm: *types.WindowManager, win: *const types.Window) A
         try rows.append(a, .{ .label = "Move To", .sub = try wss.toOwnedSlice(a) });
     }
 
-    const opts = try a.dupe(SpecItem, &.{.{
-        .label = "Omnipresent",
-        .id = id_omnipresent,
-        .enabled = floating,
-        .checked = win.sticky and floating,
-    }});
+    const opts = try a.dupe(SpecItem, &.{
+        .{ .label = "Keep on top", .id = id_on_top, .enabled = floating, .checked = floating and win.stacking == .top },
+        .{ .label = "Keep at bottom", .id = id_at_bottom, .enabled = floating, .checked = floating and win.stacking == .bottom },
+        .{ .label = "Omnipresent", .id = id_omnipresent, .enabled = floating, .checked = floating and win.sticky },
+    });
     try rows.append(a, .{ .label = "Options", .sub = opts });
 
     try rows.append(a, .{ .label = "Close", .id = id_close });
+    // Window Maker asks before it kills; here the question is a submenu.
+    const confirm = try a.dupe(SpecItem, &.{.{ .label = "Yes, kill the program", .id = id_kill }});
+    try rows.append(a, .{ .label = "Kill", .sub = confirm });
 
     const title: []const u8 = if (win.title) |t| (if (t.len > 0) t else fallbackTitle(win)) else fallbackTitle(win);
     return .{ .title = title, .items = try rows.toOwnedSlice(a) };
@@ -159,6 +169,9 @@ test "ids decode to what the menu asked for" {
     try std.testing.expectEqual(types.MaxKind.bottom_right, decode(id_other + @intFromEnum(types.MaxKind.bottom_right)).?.op.maximize);
     try std.testing.expectEqual(@as(u32, 3), decode(id_workspace + 3).?.op.move_to_workspace);
     try std.testing.expect(decode(id_close).? == .close);
+    try std.testing.expect(decode(id_kill).? == .kill);
+    try std.testing.expect(decode(id_on_top).?.op == .keep_on_top);
+    try std.testing.expect(decode(id_at_bottom).?.op == .keep_at_bottom);
     try std.testing.expect(decode(id_base + 0x300) == null);
 }
 

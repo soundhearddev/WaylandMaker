@@ -14,6 +14,9 @@
 // Called after every manage pass (`Server.runManage`); an animation keeps
 // `wm.anim_active` up, so there is one pass per displayed frame and nothing
 // when it is over.
+//
+// The same outline shows where a dragged window would snap to
+// (`window_snapping`).
 
 const std = @import("std");
 const log = std.log.scoped(.anim);
@@ -21,6 +24,8 @@ const log = std.log.scoped(.anim);
 const wlr = @import("wlroots");
 
 const miniaturize = @import("miniaturize.zig");
+const pointer_op = @import("pointer_op.zig");
+const types = @import("types.zig");
 const gfx = @import("gfx.zig");
 const dock_scene = @import("dock_scene.zig");
 const Server = @import("server.zig").Server;
@@ -37,6 +42,9 @@ pub const MiniUi = struct {
     tree: *wlr.SceneTree,
     /// One node per slot of `wm.mini_runs`.
     nodes: [miniaturize.max_runs]?*wlr.SceneBuffer = @splat(null),
+    /// The snap preview and the frame it shows.
+    snap_node: ?*wlr.SceneBuffer = null,
+    snap_shown: ?types.Rect = null,
     /// What each node shows: the run (by its start) and the frame.
     shown: [miniaturize.max_runs]?struct { start: f64, frame: usize } = @splat(null),
 
@@ -57,6 +65,7 @@ pub const MiniUi = struct {
 
     /// Show the frame each running animation is at now.
     pub fn update(ui: *MiniUi) void {
+        ui.updateSnap();
         const wm = ui.server.wm;
         const now = wm.clock.now();
         for (&wm.mini_runs, 0..) |*slot, i| {
@@ -71,6 +80,44 @@ pub const MiniUi = struct {
             if (ui.shown[i]) |s| if (s.start == run.start and s.frame == k) continue;
             ui.show(i, &run, k);
         }
+    }
+
+    fn updateSnap(ui: *MiniUi) void {
+        const want = pointer_op.snapPreview(ui.server.wm);
+        if (std.meta.eql(want, ui.snap_shown)) return;
+        ui.snap_shown = want;
+        const r = want orelse {
+            if (ui.snap_node) |node| node.node.destroy();
+            ui.snap_node = null;
+            return;
+        };
+
+        const node = ui.snap_node orelse blk: {
+            const n = ui.tree.createSceneBuffer(null) catch {
+                log.err("out of memory: the snap preview is not shown", .{});
+                return;
+            };
+            ui.snap_node = n;
+            break :blk n;
+        };
+        var data: ?*anyopaque = null;
+        const buf = wm_pixbuf_create_blank(r.w, r.h, &data) orelse return;
+        {
+            var cv = gfx.Canvas.initForData(@ptrCast(data.?), r.w, r.h, r.w * 4) catch {
+                buf.drop();
+                return;
+            };
+            defer cv.deinit();
+            // Inside the buffer with the whole width of the halo.
+            const x1: f64 = @as(f64, @floatFromInt(r.w)) - 1.5;
+            const y1: f64 = @as(f64, @floatFromInt(r.h)) - 1.5;
+            outline(&cv, &.{ .{ 1.5, 1.5 }, .{ x1, 1.5 }, .{ x1, y1 }, .{ 1.5, y1 } });
+            cv.flush();
+        }
+        node.setBuffer(buf);
+        buf.drop();
+        node.setDestSize(r.w, r.h);
+        node.node.setPosition(r.x, r.y);
     }
 
     fn drop(ui: *MiniUi, i: usize) void {

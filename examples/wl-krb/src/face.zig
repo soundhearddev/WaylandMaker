@@ -34,18 +34,19 @@ const col_bad: u32 = 0xffa81818;
 const col_bar: u32 = 0xff2c2c2c;
 
 // ---- design grid (64 x 64) ---------------------------------------------
-const pic_x = 13;
-const pic_y = 4;
-const pic_w = 38;
-const pic_h = 38;
-const field_x = 6;
-const field_y = 43;
-const field_w = 52;
-const field_h = 12;
+// The time is what matters: a big field. The picture is a small badge in the corner.
+const pic_x = 5;
+const pic_y = 5;
+const pic_w = 16;
+const pic_h = 16;
+const field_x = 5;
+const field_y = 23;
+const field_w = 54;
+const field_h = 27;
 const bar_x = 6;
-const bar_y = 57;
+const bar_y = 54;
 const bar_w = 52;
-const bar_h = 3;
+const bar_h = 4;
 
 pub const Layout = struct {
     pic: scale.Box,
@@ -193,7 +194,7 @@ pub fn render(cv: Canvas, f: *text.Font, pic: *const Picture, v: View) void {
             .expired => col_bad,
         };
         const room = lay.field.w - 2 * m.stroke(2);
-        var px = m.stroke(11);
+        var px = m.stroke(20);
         f.setSize(px);
         while (px > 6 and (f.width(s) > room or f.ascent() + f.descent() > lay.field.h + 2)) {
             px -= 1;

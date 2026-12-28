@@ -146,7 +146,7 @@ As in the original:
   *Collapse*/*Expand* and *Autocollapse*.
 - **A DockApp's own menu.** The menu of a tile starts with the rows of the DockApp's menu file, if it has one:
   a file in the format of the root menu (`"Title" MENU ... "Title" END`, `EXEC`, `SHEXEC`, submenus,
-  `SEPARATOR`; the built-in commands and `OPEN_MENU` are left out). The file is
+  `SEPARATOR`, `LABEL` for a greyed row that only shows text; the built-in commands and `OPEN_MENU` are left out). The file is
   `~/.config/wmaker-wl/dockapp-menus/<name>.menu` (`<name>` is the tile's name, `/` turned into `_`), or the
   file named by `WMakerWLMenu = "..."` in the tile's entry of WMState (an absolute path, or a name inside
   `dockapp-menus/`). It is read when the menu opens, so changes show at once. A program can write its own file

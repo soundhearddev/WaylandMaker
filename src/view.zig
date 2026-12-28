@@ -59,6 +59,7 @@ pub const View = struct {
     /// The model's window while mapped.
     win: ?*types.Window = null,
     layer: ?types.Mode = null,
+    stacking: types.Stacking = .normal,
     /// A DockApp: in the tree over the raised (true) or lowered (false) Dock.
     dock_up: ?bool = null,
     /// What `place` did last. A pass places every visible window; most of
@@ -183,8 +184,13 @@ pub const View = struct {
                 view.dock_up = up;
                 view.layer = null;
             }
-        } else if (view.layer != p.mode or view.dock_up != null) {
-            view.tree.node.reparent(view.server.layers[layerIndex(p.mode)]);
+        } else if (view.layer != p.mode or view.stacking != p.stacking or view.dock_up != null) {
+            view.tree.node.reparent(switch (p.stacking) {
+                .normal => view.server.layers[layerIndex(p.mode)],
+                .top => view.server.floating_top,
+                .bottom => view.server.floating_bottom,
+            });
+            view.stacking = p.stacking;
             view.layer = p.mode;
             view.dock_up = null;
         }

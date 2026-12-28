@@ -23,6 +23,7 @@ test {
     _ = @import("fileutil.zig");
     _ = @import("framegeom.zig");
     _ = @import("maxgeom.zig");
+    _ = @import("snap.zig");
     _ = @import("fuzz_test.zig");
     _ = @import("gfx.zig");
     _ = @import("invariants.zig");

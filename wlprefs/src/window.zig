@@ -686,7 +686,7 @@ pub const Window = struct {
                 "title_focused_back",   "title_focused_text",  "title_pfocused_back", "title_pfocused_text",
                 "title_unfocused_back", "title_unfocused_text", "resizebar_back",
             },
-            .mouse_settings => &.{ "mouse_mod", "drag_threshold", "floating_size" },
+            .mouse_settings => &.{ "mouse_mod", "drag_threshold", "floating_size", "window_snapping", "snap_top_maximizes" },
             .ergonomic => &.{ "terminal", "launcher", "browser" },
             .docks => &.{
                 "dock_enabled", "dock_size",   "dock_edge",   "dock_offset",    "dock_on_top", "dock_reserve_space",

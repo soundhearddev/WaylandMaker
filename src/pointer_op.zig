@@ -19,6 +19,8 @@ const model = @import("model.zig");
 const types = model.types;
 const action = model.action;
 const workspace = model.workspace;
+const snap = @import("snap.zig");
+const maxgeom = @import("maxgeom.zig");
 
 const Seat = types.Seat;
 const Window = types.Window;
@@ -139,6 +141,7 @@ fn applyOne(wm: *WindowManager, seat: *Seat) void {
             if (!detach(wm, seat, w)) return;
             w.float_rect.x = seat.op_start_rect.x + seat.op_dx;
             w.float_rect.y = seat.op_start_rect.y + seat.op_dy;
+            if (seat.op_state == .ending) snapWindow(wm, seat, w);
         },
         .resize => {
             if (!detach(wm, seat, w)) return;
@@ -146,6 +149,56 @@ fn applyOne(wm: *WindowManager, seat: *Seat) void {
             w.has_float_rect = true;
         },
     }
+}
+
+const Snap = struct { out: *types.Output, kind: types.MaxKind };
+
+/// What letting go now would do (`window_snapping`): only a floating window
+/// that was really dragged, never a mere click next to an edge.
+fn snapTarget(wm: *WindowManager, seat: *const Seat) ?Snap {
+    const cfg = &wm.cfg;
+    if (!cfg.window_snapping or seat.op != .move) return null;
+    if (seat.op_state != .running and seat.op_state != .ending) return null;
+    const w = seat.op_window orelse return null;
+    if (w.mode != .floating or w.workspace == null or w.closed) return null;
+    if (@abs(seat.op_dx) + @abs(seat.op_dy) < cfg.drag_threshold) return null;
+    const out = types.outputAt(wm, seat.pointer_x, seat.pointer_y) orelse return null;
+    const r = out.rect;
+    const kind = snap.detect(.{ .x = r.x, .y = r.y, .w = r.w, .h = r.h }, seat.pointer_x, seat.pointer_y, .{
+        .edge = cfg.snap_edge_detect,
+        .corner = cfg.snap_corner_detect,
+        .top_maximizes = cfg.snap_top_maximizes,
+    }) orelse return null;
+    return .{ .out = out, .kind = kind };
+}
+
+/// The frame (global) a drag in progress would snap to, for the outline.
+pub fn snapPreview(wm: *WindowManager) ?types.Rect {
+    var it = wm.seats.first();
+    while (it) |seat| : (it = types.nextSeat(seat, wm)) {
+        if (seat.op_state != .running) continue;
+        const s = snapTarget(wm, seat) orelse continue;
+        const work = s.out.workArea();
+        // Halves, quarters and `full` do not depend on the current frame.
+        const f = maxgeom.frame(s.kind, .{ .x = work.x, .y = work.y, .w = work.w, .h = work.h }, .{ .x = 0, .y = 0, .w = 0, .h = 0 });
+        return .{ .x = f.x, .y = f.y, .w = f.w, .h = f.h };
+    }
+    return null;
+}
+
+/// The button went up on an edge: maximize there.
+fn snapWindow(wm: *WindowManager, seat: *Seat, w: *Window) void {
+    const s = snapTarget(wm, seat) orelse return;
+    if (w.workspace.?.output != s.out) {
+        workspace.moveToWorkspace(wm, w, s.out.ws()) catch return;
+        workspace.activate(w);
+        wm.active_output = s.out;
+    }
+    // "Unmaximize" leads back to where the drag began, not to the screen edge.
+    w.float_rect = seat.op_start_rect;
+    w.has_float_rect = true;
+    w.max_kind = null;
+    action.windowOp(wm, w, .{ .maximize = s.kind });
 }
 
 /// A tiled window must be dragged `drag_threshold` pixels before it leaves the

@@ -130,9 +130,9 @@ pub const Text = struct {
         t.raw("\n");
     }
 
-    /// A row that only shows something (clicking it does nothing).
+    /// A row that only shows something: greyed out, cannot be clicked.
     fn info(t: *Text, depth: usize, label: []const u8) void {
-        t.row(depth, label, "EXEC", "true");
+        t.row(depth, label, "LABEL", "");
     }
 
     fn separator(t: *Text, depth: usize) void {
@@ -158,7 +158,7 @@ pub fn shq(buf: []u8, s: []const u8) []const u8 {
 
 /// `<exe> --action NAME` plus the command options that differ from the defaults,
 /// so the action process does what this wl-krb was told to do.
-fn actionCmd(buf: []u8, a: options.Action, o: Opts) []const u8 {
+pub fn actionCmd(buf: []u8, a: options.Action, o: Opts) []const u8 {
     const d: options.Options = .{};
     var n: usize = 0;
     var q: [512]u8 = undefined;
@@ -345,7 +345,7 @@ test "valid cache: title, rows, submenu, actions, balanced MENU/END" {
     const s = t.slice();
     try std.testing.expect(std.mem.startsWith(u8, s, "\"wl-krb\" MENU\n"));
     try std.testing.expect(std.mem.endsWith(u8, s, "\"wl-krb\" END\n"));
-    try std.testing.expect(has(s, "\"alice@EXAMPLE.ORG\" EXEC true"));
+    try std.testing.expect(has(s, "\"alice@EXAMPLE.ORG\" LABEL\n"));
     try std.testing.expect(has(s, "\"Service tickets (5)\" MENU"));
     try std.testing.expect(has(s, "\"host/files.example.org  ")); // realm left out
     try std.testing.expect(has(s, "\"Renew ticket\" SHEXEC 'wl-krb' --action renew\n"));

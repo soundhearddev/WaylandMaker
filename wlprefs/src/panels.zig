@@ -645,9 +645,11 @@ pub fn mouse(c: *Ctx, ox: i32, oy: i32, s: *Settings) void {
         if (!s.mouse_mod.any()) c.hint(ox + 40, oy + 92, "Select at least one modifier.");
     }
 
-    c.frame(ox + 20, oy + 134, 480, 90, "Floating Windows");
+    c.frame(ox + 20, oy + 134, 480, 106, "Floating Windows");
     c.stepInt(ox + 40, oy + 158, "Drag threshold to float (px):", &s.drag_threshold, 0, 200, 4);
     c.stepFrac(ox + 40, oy + 188, "New floating window size:", &s.floating_size, 0.05);
+    c.checkbox(ox + 40, oy + 216, "Snap to screen edges", &s.window_snapping);
+    c.checkbox(ox + 270, oy + 216, "Top edge maximizes", &s.snap_top_maximizes);
 }
 
 /// WPrefs' "Miscellaneous Ergonomic Preferences" holds the default

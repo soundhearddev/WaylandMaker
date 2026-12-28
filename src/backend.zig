@@ -55,10 +55,12 @@ pub fn from(comptime T: type, h: anytype) *T {
 pub const Hooks = struct {
     manage_dirty: *const fn (wm: *WindowManager) void = noManageDirty,
     close_window: *const fn (w: *Window) void = noCloseWindow,
+    kill_window: *const fn (w: *Window) void = noKillWindow,
 };
 
 fn noManageDirty(_: *WindowManager) void {}
 fn noCloseWindow(_: *Window) void {}
+fn noKillWindow(_: *Window) void {}
 
 /// Set once by the compositor before the first event is handled.
 pub var hooks: Hooks = .{};
@@ -72,4 +74,10 @@ pub fn manageDirty(wm: *WindowManager) void {
 /// Ask the client to close its window.
 pub fn closeWindow(w: *Window) void {
     hooks.close_window(w);
+}
+
+/// Cut off the client that owns the window (Window Maker's Kill), for one
+/// that no longer reacts to `closeWindow`. All its windows go.
+pub fn killWindow(w: *Window) void {
+    hooks.kill_window(w);
 }

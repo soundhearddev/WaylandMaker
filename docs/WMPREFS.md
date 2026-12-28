@@ -25,7 +25,7 @@ Pages that exist, with the `config.lua` keys they edit:
 | Window Handling | three tabs. **Layout**: `window_layout` (classic / scrolling), `window_placement`, `classic_border`. **Scrolling**: `new_window`, `animations`, `gap`, `outer_gap`, `min_window_size`. **Title Bars**: `titlebar`, `resizebar`, `title_justify`, `title_clearance`, `title_min_height`, `title_max_height`, `grab_margin` |
 | Workspace | `workspace_count`, `workspace_names`, `default_column_width`, `width_step`, `width_presets` |
 | Appearance | three tabs. **Window Border**: `border_width`, `border_focused`, `border_unfocused`, `border_floating` with a preview. **Title Bar**: the seven colours of Window Maker's title bar and resize bar (`title_*_back`, `title_*_text`, `resizebar_back`). **Theme**: `theme` |
-| Mouse | `mouse_mod` (any combination), `drag_threshold`, `floating_size` |
+| Mouse | `mouse_mod` (any combination), `drag_threshold`, `floating_size`, `window_snapping`, `snap_top_maximizes` |
 | Ergonomic | `terminal`, `launcher`, `browser` |
 | Docks | `dock_enabled`, `dock_size`, `dock_edge`, `dock_offset`, `dock_on_top`, `dock_reserve_space`, `dock_single_click`, `dock_save_state`, `clip_enabled`, `clip_corner`, `clip_on_top`, `clip_collapsed`, `clip_auto_collapse`, `clip_auto_raise`, `clip_scroll_workspaces` |
 | Other Configurations | `enable_dockapps`, `enable_autostart`, `enable_wmaker_compat` |

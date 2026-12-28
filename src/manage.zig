@@ -76,6 +76,8 @@ pub const Placement = struct {
     title_state: TitleState = .unfocused,
     /// Rolled up: only the title bar shows, the client is hidden.
     shaded: bool = false,
+    /// Above or below the other floating windows.
+    stacking: types.Stacking = .normal,
     /// NoMiniaturizeButton / NoCloseButton in WMWindowAttributes.
     left_button: bool = true,
     right_button: bool = true,
@@ -1007,6 +1009,7 @@ fn applyRender(wm: *WindowManager, sink: Sink, win: *Window, focused: bool) void
         .bottom = bottom,
         .title_state = title_state,
         .shaded = shaded,
+        .stacking = if (win.mode == .floating) win.stacking else .normal,
         .left_button = !(win.attrs.is("no_miniaturize_button") or win.attrs.is("no_miniaturizable")),
         .right_button = !win.attrs.is("no_close_button"),
         .border = shown,
@@ -1652,6 +1655,8 @@ test "titlebar: the strip leaves room above the client area, the placement says 
     const plain = f.rec.lastPlace(a).?;
     try testing.expectEqual(@as(i32, 0), plain.top);
 
+    // Where the window ends up, not a frame of the way there: it would travel.
+    f.wm.cfg.animations = false;
     f.wm.cfg.titlebar = true;
     f.pass();
     const framed = f.rec.lastPlace(a).?;
@@ -1799,11 +1804,95 @@ test "window menu: the rows follow the window's state" {
     // No title bar: Shade is greyed out.
     try testing.expectEqualStrings("Shade", built.items[3].label);
     try testing.expect(!built.items[3].enabled);
-    try testing.expectEqualStrings("Close", built.items[built.items.len - 1].label);
+    try testing.expectEqualStrings("Close", built.items[built.items.len - 2].label);
+    try testing.expectEqualStrings("Kill", built.items[built.items.len - 1].label);
+    try testing.expectEqual(@as(usize, 1), built.items[built.items.len - 1].sub.len);
 
     action.windowOp(&f.wm, a, .{ .maximize = .full });
     const again = try @import("winmenu.zig").build(arena.allocator(), &f.wm, a);
     try testing.expectEqualStrings("Unmaximize", again.items[0].label);
+}
+
+test "keep on top and keep at bottom: toggles, one at a time, only while floating" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+    const a = try f.open("a");
+    f.pass();
+    try testing.expectEqual(types.Stacking.normal, f.rec.lastPlace(a).?.stacking);
+
+    action.windowOp(&f.wm, a, .keep_on_top);
+    f.pass();
+    try testing.expectEqual(types.Stacking.top, f.rec.lastPlace(a).?.stacking);
+
+    action.windowOp(&f.wm, a, .keep_at_bottom);
+    f.pass();
+    try testing.expectEqual(types.Stacking.bottom, f.rec.lastPlace(a).?.stacking);
+
+    action.windowOp(&f.wm, a, .keep_at_bottom);
+    f.pass();
+    try testing.expectEqual(types.Stacking.normal, f.rec.lastPlace(a).?.stacking);
+
+    a.mode = .tiled;
+    action.windowOp(&f.wm, a, .keep_on_top);
+    try testing.expectEqual(types.Stacking.normal, a.stacking);
+}
+
+test "window_snapping: a drag to the left edge takes the left half, and unmaximize goes back" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+    f.wm.cfg.window_snapping = true;
+    const a = try f.open("a");
+    f.pass();
+    f.pass();
+
+    const seat = f.wm.seats.first().?;
+    seat.pointer_x = a.target.x + 1;
+    seat.pointer_y = a.target.y + 1;
+    try testing.expect(pointer_op.begin(&f.wm, seat, .move, a));
+    f.pass();
+    const start = seat.op_start_rect;
+
+    seat.pointer_x = 0;
+    seat.pointer_y = 500;
+    pointer_op.setDelta(seat, -300, 0);
+    f.pass();
+    const work = a.workspace.?.output.workArea();
+    try testing.expectEqual(@divTrunc(work.w, 2), pointer_op.snapPreview(&f.wm).?.w);
+    try testing.expectEqual(null, a.max_kind); // only a preview so far
+
+    pointer_op.release(seat);
+    f.pass();
+    try testing.expectEqual(types.MaxKind.left_half, a.max_kind.?);
+    try testing.expectEqual(null, pointer_op.snapPreview(&f.wm));
+
+    action.windowOp(&f.wm, a, .{ .maximize = .left_half });
+    try testing.expectEqual(start, a.float_rect);
+}
+
+test "window_snapping is off by default: a window dropped on the edge stays as it is" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.wm.cfg.window_layout = .classic;
+    const a = try f.open("a");
+    f.pass();
+    f.pass();
+
+    const seat = f.wm.seats.first().?;
+    try testing.expect(pointer_op.begin(&f.wm, seat, .move, a));
+    f.pass();
+    seat.pointer_x = 0;
+    seat.pointer_y = 500;
+    pointer_op.setDelta(seat, -300, 0);
+    f.pass();
+    try testing.expectEqual(null, pointer_op.snapPreview(&f.wm));
+    pointer_op.release(seat);
+    f.pass();
+    try testing.expectEqual(null, a.max_kind);
 }
 
 test "the exit command ends the loop" {

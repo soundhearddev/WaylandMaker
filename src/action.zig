@@ -613,6 +613,9 @@ pub const WindowOp = union(enum) {
     hide,
     shade,
     omnipresent,
+    /// Window Maker's "Keep on top" / "Keep at bottom"; again: back to normal.
+    keep_on_top,
+    keep_at_bottom,
     move_to_workspace: u32,
 };
 
@@ -641,6 +644,8 @@ pub fn windowOp(wm: *WindowManager, w: *Window, op: WindowOp) void {
         .omnipresent => if (w.mode == .floating) {
             w.sticky = !w.sticky;
         },
+        .keep_on_top => toggleStacking(w, .top),
+        .keep_at_bottom => toggleStacking(w, .bottom),
         .move_to_workspace => |i| sendWindowToWorkspace(wm, w, i),
     }
     backend.manageDirty(wm.obj);
@@ -702,6 +707,11 @@ fn maximizeWindow(wm: *WindowManager, w: *Window, kind: types.MaxKind) void {
     w.has_float_rect = true;
     w.max_kind = kind;
     w.shaded = false;
+}
+
+fn toggleStacking(w: *Window, level: types.Stacking) void {
+    if (w.mode != .floating) return;
+    w.stacking = if (w.stacking == level) .normal else level;
 }
 
 /// Window Maker's Shade: only a floating window that has a title bar to stay behind.

@@ -55,8 +55,9 @@ pub const usage =
     \\      --snapshot-prompt FILE  draw the password window into FILE (PPM image) and exit
     \\      --size PX          tile size for --snapshot, 16..256 (default: 64)
     \\
-    \\Right click: the menu of wmaker-wl. Left click on the tile: renew at once (or
-    \\just re-read the tickets if there is nothing to renew); middle click: re-read.
+    \\clicks on the tile (the right click opens the menu of wmaker-wl):
+    \\      --left-click WHAT  none | renew | password | refresh (default: none)
+    \\
     \\Signals: SIGUSR1 re-reads the tickets, SIGUSR2 switches automatic renewal
     \\(the menu entries send them).
     \\
@@ -65,7 +66,11 @@ pub const usage =
 /// What a menu entry does (`wl-krb --action NAME`, run by the compositor).
 pub const Action = enum { renew, new, destroy, refresh, auto };
 
+/// What a left click on the tile does.
+pub const LeftClick = enum { none, renew, password, refresh };
+
 pub const Options = struct {
+    left_click: LeftClick = .none,
     name: []const u8 = "wl-krb",
     interval: u32 = 20,
     menu_dir: ?[:0]const u8 = null,
@@ -138,6 +143,8 @@ pub fn parse(it: anytype) Error!Options {
             o.destroy_cmd = v;
         } else if (try value(arg, "", "--renew-before", it)) |v| {
             o.renew_before_min = try number(u32, v, 1, 600);
+        } else if (try value(arg, "", "--left-click", it)) |v| {
+            o.left_click = std.meta.stringToEnum(LeftClick, v) orelse return error.InvalidValue;
         } else if (try value(arg, "", "--action", it)) |v| {
             o.action = std.meta.stringToEnum(Action, v) orelse return error.InvalidValue;
         } else if (try value(arg, "", "--demo", it)) |v| {
@@ -221,6 +228,13 @@ test "values, both spellings" {
     try std.testing.expectEqual(@as(u32, 10), o.renew_before_min);
     try std.testing.expect(o.auto_renew);
     try std.testing.expectEqual(krb.Level.expiring, o.demo.?);
+}
+
+test "--left-click" {
+    try std.testing.expectEqual(LeftClick.none, (try run(&.{})).left_click);
+    try std.testing.expectEqual(LeftClick.password, (try run(&.{ "--left-click", "password" })).left_click);
+    try std.testing.expectEqual(LeftClick.renew, (try run(&.{"--left-click=renew"})).left_click);
+    try std.testing.expectError(error.InvalidValue, run(&.{ "--left-click", "explode" }));
 }
 
 test "--action" {

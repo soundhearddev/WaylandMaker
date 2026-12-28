@@ -22,8 +22,8 @@ Refresh
  ... followed by wmaker-wl's standard entries (Show, Keep Icon, Kill, ...)
 ```
 
-* **Left click** on the tile: renew now if the ticket is renewable; if there is no valid ticket, open the
-  password window; otherwise just re-read. **Middle click**: re-read. The right click belongs to the compositor.
+* **Clicks** on the tile do nothing by default. `--left-click renew|password|refresh` gives the left click a
+  job. The right click belongs to the compositor. The information rows of the menu are greyed out.
 * Every menu entry runs `wl-krb --action NAME` (renew, new, destroy, refresh, auto). It runs your own
   `kinit` / `kdestroy`, **writes to the log**, shows the result as a **notification** (`notify-send`, if
   installed) and signals the running wl-krb (`SIGUSR1` = re-read, `SIGUSR2` = toggle auto-renew), so the tile
@@ -38,12 +38,11 @@ Refresh
 ## The password window
 
 "Get new ticket" runs your `kinit` on a **real pseudo-terminal** and shows it in a small NeXT-style window
-(`app_id` `wl-krb-password`, so a window rule can float and place it). Nothing about kinit is faked: the
-prompt, the error messages, a second factor or a "password expired, new password" dialog are all kinit's own
-output and work as in any terminal. What wl-krb adds: the terminal does not echo a password, so it draws one
-`*` per typed character while the terminal has its echo off. Typing, Backspace (with key repeat), Ctrl+C / D / U / W
-go to kinit. **Enter** sends the line, **Esc** closes the window. If kinit fails, its message stays on the
-screen and **Enter** tries again.
+(`app_id` `wl-krb-password`, so a window rule can float and place it): **one label, one field**. The label is
+whatever kinit is asking right now ("Password for alice@REALM:", a second factor, "Enter new password:"), so
+everything works as in a terminal. A password shows as `*`. **Enter** sends the line, **Esc** closes the window.
+After a failure the label is kinit's message in red and **Enter** tries again. Backspace (with key repeat) and
+Ctrl+C / D / U / W go to kinit. The principal is changed with `--principal`.
 
 If the window cannot be had (no pty, no compositor, no font, ...), the same login runs through a **prompt
 command**: `--prompt-cmd`, else `fuzzel` if it is installed. The command prints the password on stdout (exit

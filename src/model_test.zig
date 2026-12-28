@@ -600,7 +600,9 @@ test "no two default bindings share a key combination" {
     defer cfg.deinit();
     for (cfg.binds, 0..) |a, i| {
         for (cfg.binds[i + 1 ..]) |b| {
-            const same = a.keysym == b.keysym and config.modsBits(a.mods) == config.modsBits(b.mods);
+            // The same key may be bound once per window layout.
+            const same = a.keysym == b.keysym and config.modsBits(a.mods) == config.modsBits(b.mods) and
+                a.layout.overlaps(b.layout);
             if (same) std.debug.print("duplicate: {s} / {s}\n", .{ a.command, b.command });
             try std.testing.expect(!same);
         }

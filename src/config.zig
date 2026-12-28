@@ -345,6 +345,14 @@ pub const Config = struct {
     /// Pixels around a title bar and resize bar where a press still grabs
     /// the bar (to move or resize the window): they are thin.
     grab_margin: i32 = 6,
+    /// Window Maker's `WindowSnapping`: a floating window dropped with the
+    /// pointer on a screen edge or corner takes that half or quarter.
+    window_snapping: bool = false,
+    /// The top edge maximizes instead of taking the top half.
+    snap_top_maximizes: bool = false,
+    /// Window Maker's `SnapEdgeDetect` / `SnapCornerDetect`, in pixels.
+    snap_edge_detect: i32 = 1,
+    snap_corner_detect: i32 = 10,
 
     /// Extra space kept free on each side of the work area.
     strut_left: i32 = 0,

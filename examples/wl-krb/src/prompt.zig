@@ -103,13 +103,17 @@ pub const Phase = enum {
     done,
 };
 
-pub const retry_hint = "[Enter] try again   [Esc] close";
+/// A place on the terminal screen.
+pub const Pos = struct { x: usize, y: usize };
 
 pub const Session = struct {
     scr: term.Screen = .{},
     pty: pty.Pty = .{},
     phase: Phase = .running,
     stars: usize = 0,
+    /// Where the cursor was at the first key of this line: what is left of it is
+    /// the prompt, what is right of it was typed (only matters while echo is on).
+    input: ?Pos = null,
     cancelled: bool = false,
     dirty: bool = true,
     /// "kinit" (the password comes from the terminal; the principal is appended).
@@ -127,10 +131,9 @@ pub const Session = struct {
         const cmdz = line catch return error.OpenFailed;
         log.info("running on a terminal: {s}", .{cmdz});
 
-        if (s.scr.cx != 0) s.scr.feed("\r\n");
-        var cl: [200]u8 = undefined;
-        s.scr.hint(std.fmt.bufPrint(&cl, "$ kinit {s}", .{s.principal}) catch "$ kinit");
-        s.scr.feed("\r\n");
+        // One field, not a log: every try starts on an empty screen.
+        s.scr = .{};
+        s.input = null;
         try s.pty.spawn(cmdz, term.cols, term.rows);
         s.phase = .running;
         s.stars = 0;
@@ -156,8 +159,6 @@ pub const Session = struct {
             } else {
                 log.warn("kinit failed (exit {d})", .{ex.code});
                 s.phase = .failed;
-                if (s.scr.cx != 0) s.scr.feed("\r\n");
-                s.scr.hint(retry_hint);
             }
         }
     }
@@ -184,12 +185,14 @@ pub const Session = struct {
                 .running => {
                     s.pty.write("\r");
                     s.stars = 0;
+                    s.input = null;
                     s.dirty = true;
                 },
                 .failed => try s.start(),
                 .done => {},
             },
             .bytes => |b| if (s.phase == .running) {
+                if (s.input == null) s.input = .{ .x = s.scr.cx, .y = s.scr.cy };
                 s.pty.write(b);
                 s.stars = starsAfter(s.stars, act);
                 s.dirty = true;
@@ -205,95 +208,213 @@ pub const Session = struct {
 
     pub fn view(s: *const Session) View {
         const quiet = s.phase == .running and s.pty.echoOff();
-        return .{ .scr = &s.scr, .cursor = s.phase == .running, .stars = if (quiet) s.stars else 0 };
+        return compose(&s.scr, s.phase, quiet, if (quiet) s.stars else 0, s.input, s.principal);
     }
 };
 
 // ----------------------------------------------------------------------------
-// Look: a dark screen in a grey NeXT bezel
+// Look: one label, one field, a NeXT frame
 // ----------------------------------------------------------------------------
 
-const bezel = 7; // grey frame around the screen
-const pad = 6; // dark space around the text
+const width = 360;
+const pad = 14;
+const font_px = 13;
+const gap = 6;
 
 pub const Layout = struct {
     w: i32,
     h: i32,
-    /// One character cell.
-    cw: i32,
+    /// Height of a line of text.
     rh: i32,
     ascent: i32,
+    field: struct { x: i32, y: i32, w: i32, h: i32 },
 };
 
-/// The window size follows the monospace font (term.cols x term.rows cells).
 pub fn layout(f: *text.Font) Layout {
-    f.mono = true;
-    f.setSize(13);
-    const cw = @max(f.width("M"), 1);
-    const rh = f.ascent() + f.descent() + 2;
+    f.mono = false;
+    f.setSize(font_px);
+    const rh = f.ascent() + f.descent() + 3;
+    const fy = pad + 2 * rh + gap;
+    const fh = rh + 8;
     return .{
-        .cw = cw,
+        .w = width,
+        .h = fy + fh + pad,
         .rh = rh,
         .ascent = f.ascent(),
-        .w = 2 * (bezel + pad) + term.cols * cw,
-        .h = 2 * (bezel + pad) + term.rows * rh,
+        .field = .{ .x = pad, .y = fy, .w = width - 2 * pad, .h = fh },
     };
 }
 
-const col_bezel: u32 = 0xffaeaeae;
+const col_back: u32 = 0xffaeaeae;
 const col_light: u32 = 0xffffffff;
 const col_dark: u32 = 0xff555555;
-const col_screen: u32 = 0xff141414;
-const col_text: u32 = 0xffdcdcdc;
-const col_dim: u32 = 0xff8a8a8a;
-const col_cursor: u32 = 0xffdcdcdc;
+const col_black: u32 = 0xff000000;
+const col_field: u32 = 0xffffffff;
+const col_error: u32 = 0xff8c1010;
+
+pub const Line = struct {
+    buf: [term.rows * term.cols * 4]u8 = undefined,
+    len: usize = 0,
+
+    pub fn slice(l: *const Line) []const u8 {
+        return l.buf[0..l.len];
+    }
+
+    fn set(l: *Line, s: []const u8) void {
+        l.len = @min(s.len, l.buf.len);
+        @memmove(l.buf[0..l.len], s[0..l.len]); // may be a piece of itself
+    }
+};
 
 /// What to draw.
 pub const View = struct {
-    scr: *const term.Screen,
-    cursor: bool,
-    /// `*` characters after the cursor (the password, which the terminal does not echo).
+    /// What kinit said before the prompt (e.g. "Password expired..."), usually empty.
+    note: Line = .{},
+    /// The prompt, or the error after a failure.
+    label: Line = .{},
+    /// Typed text that the terminal echoes.
+    input: Line = .{},
+    /// `*` characters (the password, which the terminal does not echo).
     stars: usize = 0,
+    cursor: bool = false,
+    failed: bool = false,
 };
 
-pub fn render(s: draw.Surface, f: *text.Font, v: View) void {
-    const lay = layout(f);
-    draw.fillRect(s, 0, 0, s.w, s.h, col_bezel);
-    draw.bevelThick(s, 0, 0, s.w, s.h, 2, col_light, col_dark);
+fn rowUsed(scr: *const term.Screen, y: usize) usize {
+    var n: usize = term.cols;
+    while (n > 0 and scr.row(y)[n - 1].cp == ' ') n -= 1;
+    return n;
+}
 
-    // The screen: dark, set into the bezel.
-    const sx = bezel;
-    const sy = bezel;
-    const sw = s.w - 2 * bezel;
-    const sh = s.h - 2 * bezel;
-    draw.fillRect(s, sx, sy, sw, sh, col_screen);
-    draw.bevelThick(s, sx - 2, sy - 2, sw + 4, sh + 4, 2, col_dark, col_light);
+/// First row of the (possibly wrapped) line that ends in row `y`.
+fn lineStart(scr: *const term.Screen, y: usize) usize {
+    var s = y;
+    while (s > 0 and rowUsed(scr, s - 1) == term.cols) s -= 1;
+    return s;
+}
 
-    const x0 = sx + pad;
-    const y0 = sy + pad;
-    // Every cell on its own spot: a character the font lacks cannot shift the line.
-    for (0..term.rows) |y| {
-        const base = y0 + @as(i32, @intCast(y)) * lay.rh + lay.ascent + 1;
-        for (v.scr.row(y), 0..) |cell, x| {
-            if (cell.cp == ' ') continue;
-            var u: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(cell.cp, &u) catch continue;
-            _ = f.draw(s, x0 + @as(i32, @intCast(x)) * lay.cw, base, u[0..n], if (cell.dim) col_dim else col_text);
+/// The cells from `from` up to (not including) `to`, without trailing blanks.
+fn cellsText(scr: *const term.Screen, from: Pos, to: Pos, out: *Line) void {
+    out.len = 0;
+    var y = from.y;
+    while (y <= to.y) : (y += 1) {
+        const first = if (y == from.y) from.x else 0;
+        const end = if (y == to.y) to.x else term.cols;
+        var x = first;
+        while (x < end) : (x += 1) {
+            if (out.len + 4 > out.buf.len) break;
+            out.len += std.unicode.utf8Encode(scr.row(y)[x].cp, out.buf[out.len..]) catch 0;
+        }
+    }
+    while (out.len > 0 and out.buf[out.len - 1] == ' ') out.len -= 1;
+}
+
+/// The last row at or above `y` that has text.
+fn lastText(scr: *const term.Screen, y: usize) ?usize {
+    var i = y + 1;
+    while (i > 0) {
+        i -= 1;
+        if (rowUsed(scr, i) > 0) return i;
+    }
+    return null;
+}
+
+/// Turn the terminal screen into label, field and (rarely) a note.
+pub fn compose(scr: *const term.Screen, phase: Phase, quiet: bool, stars: usize, input: ?Pos, principal: []const u8) View {
+    var v: View = .{ .stars = stars, .cursor = phase == .running, .failed = phase == .failed };
+    const bottom: usize = if (phase == .failed) term.rows - 1 else scr.cy;
+    const last = lastText(scr, bottom);
+
+    if (last) |y| {
+        const start = lineStart(scr, y);
+        const end: Pos = .{ .x = rowUsed(scr, y), .y = y };
+        const split = if (phase == .running and !quiet) input else null;
+        if (split != null and split.?.y == scr.cy and y == scr.cy) {
+            const at = split.?;
+            cellsText(scr, .{ .x = 0, .y = lineStart(scr, at.y) }, at, &v.label);
+            cellsText(scr, at, .{ .x = scr.cx, .y = scr.cy }, &v.input);
+        } else {
+            cellsText(scr, .{ .x = 0, .y = start }, end, &v.label);
+        }
+        if (phase == .running and start > 0) {
+            if (lastText(scr, start - 1)) |p| {
+                cellsText(scr, .{ .x = 0, .y = lineStart(scr, p) }, .{ .x = rowUsed(scr, p), .y = p }, &v.note);
+                // An older prompt is not worth repeating.
+                if (std.mem.endsWith(u8, v.note.slice(), ":")) v.note.len = 0;
+            }
         }
     }
 
-    // The password: one * per typed character, from the cursor on.
-    var cx = @min(v.scr.cx, term.cols - 1);
-    const cy: i32 = @intCast(v.scr.cy);
-    const shown = @min(v.stars, term.cols - 1 - cx);
-    for (0..shown) |i| {
-        const x = x0 + @as(i32, @intCast(cx + i)) * lay.cw;
-        _ = f.draw(s, x, y0 + cy * lay.rh + lay.ascent + 1, "*", col_text);
+    if (phase == .failed) {
+        // One short line: without "kinit: " and the tail every message has.
+        var s: []const u8 = v.label.slice();
+        if (std.mem.startsWith(u8, s, "kinit: ")) s = s["kinit: ".len..];
+        const tail = " while getting initial credentials";
+        if (std.mem.endsWith(u8, s, tail)) s = s[0 .. s.len - tail.len];
+        // Nothing but the prompt: kinit said nothing.
+        if (s.len == 0 or std.mem.endsWith(u8, s, ":")) s = "kinit failed";
+        v.label.set(s);
+    } else if (v.label.len == 0) {
+        var b: [200]u8 = undefined;
+        v.label.set(std.fmt.bufPrint(&b, "kinit {s}", .{principal}) catch "kinit");
     }
-    cx += shown;
-    if (v.cursor) {
-        draw.fillRect(s, x0 + @as(i32, @intCast(cx)) * lay.cw, y0 + cy * lay.rh + 1, lay.cw, lay.rh - 1, col_cursor);
+    return v;
+}
+
+/// Draw `s` in one line of at most `room` pixels, cut with "…".
+fn drawLine(sf: draw.Surface, f: *text.Font, x: i32, base: i32, room: i32, s: []const u8, color: u32) void {
+    if (f.width(s) <= room) {
+        _ = f.draw(sf, x, base, s, color);
+        return;
     }
+    const dots = "…";
+    var n = s.len;
+    while (n > 0) {
+        n -= 1;
+        while (n > 0 and (s[n] & 0xc0) == 0x80) n -= 1;
+        if (f.width(s[0..n]) + f.width(dots) <= room) break;
+    }
+    const w = f.draw(sf, x, base, s[0..n], color);
+    _ = f.draw(sf, x + w, base, dots, color);
+}
+
+pub fn render(s: draw.Surface, f: *text.Font, v: View) void {
+    const lay = layout(f);
+    draw.fillRect(s, 0, 0, s.w, s.h, col_back);
+    draw.bevelThick(s, 1, 1, s.w - 2, s.h - 2, 2, col_light, col_dark);
+    // The black outline of a NeXT panel.
+    draw.fillRect(s, 0, 0, s.w, 1, col_black);
+    draw.fillRect(s, 0, s.h - 1, s.w, 1, col_black);
+    draw.fillRect(s, 0, 0, 1, s.h, col_black);
+    draw.fillRect(s, s.w - 1, 0, 1, s.h, col_black);
+
+    const room = lay.w - 2 * pad;
+    drawLine(s, f, pad, pad + lay.ascent, room, v.note.slice(), col_dark);
+    drawLine(s, f, pad, pad + lay.rh + lay.ascent, room, v.label.slice(), if (v.failed) col_error else col_black);
+
+    const b = lay.field;
+    draw.fillRect(s, b.x, b.y, b.w, b.h, col_field);
+    draw.bevelThick(s, b.x, b.y, b.w, b.h, 2, col_dark, col_light);
+
+    const x0 = b.x + 6;
+    const inner = b.w - 14; // margins and the cursor
+    const base = b.y + 4 + lay.ascent + 1;
+    var pen = x0;
+    if (v.stars > 0) {
+        const star = @max(f.width("*"), 1);
+        const shown = @min(v.stars, @as(usize, @intCast(@divFloor(inner, star))));
+        for (0..shown) |_| pen += f.draw(s, pen, base, "*", col_black);
+    } else {
+        // Keep the end of long input in view.
+        var t = v.input.slice();
+        while (t.len > 0 and f.width(t) > inner) {
+            var n: usize = 1;
+            while (n < t.len and (t[n] & 0xc0) == 0x80) n += 1;
+            t = t[n..];
+        }
+        pen += f.draw(s, pen, base, t, col_black);
+    }
+    if (v.cursor) draw.fillRect(s, pen + 1, b.y + 4, 1, b.h - 8, col_black);
 }
 
 // ----------------------------------------------------------------------------
@@ -705,16 +826,17 @@ test "a whole login: wrong password, error on screen, try again, right password"
     try s.key(.enter);
     try std.testing.expect(waitUntil(&s, .phase, Phase.failed));
     try std.testing.expect(screenHas(&s, "Preauthentication failed"));
-    try std.testing.expect(screenHas(&s, retry_hint));
+    const after = s.view();
+    try std.testing.expectEqualStrings("Preauthentication failed", after.label.slice());
     try std.testing.expect(!screenHas(&s, "bad")); // never shown
     try std.testing.expectEqual(@as(usize, 0), s.view().stars);
 
-    // Typing does nothing now; Enter starts kinit again on the same screen.
+    // Typing does nothing now; Enter starts kinit again.
     try s.key(.{ .bytes = "x" });
     try std.testing.expectEqual(@as(usize, 0), s.stars);
     try s.key(.enter);
     try std.testing.expectEqual(Phase.running, s.phase);
-    try std.testing.expect(waitEchoOff(&s)); // the old prompt is still on screen: wait for the new terminal
+    try std.testing.expect(waitEchoOff(&s));
     try std.testing.expect(waitUntil(&s, .text, "Password for alice@X:"));
     for ("good") |ch| try s.key(.{ .bytes = &[1]u8{ch} });
     try s.key(.enter);
@@ -742,8 +864,8 @@ test "a command that does not exist shows the shell's message and offers a retry
     s.start() catch return error.SkipZigTest;
     defer s.deinit();
     try std.testing.expect(waitUntil(&s, .phase, Phase.failed));
-    try std.testing.expect(screenHas(&s, "not found"));
-    try std.testing.expect(screenHas(&s, retry_hint));
+    const v = s.view();
+    try std.testing.expect(std.mem.indexOf(u8, v.label.slice(), "not found") != null);
 }
 
 test "Ctrl+C reaches kinit (it ends), Esc only marks the window cancelled" {
@@ -766,54 +888,50 @@ test "an interactive program with echo gets its echo back on screen, no stars" {
     try s.key(.{ .bytes = "1" });
     try std.testing.expectEqual(@as(usize, 0), s.view().stars); // echo is on: the terminal shows it
     try std.testing.expect(waitUntil(&s, .text, "Token: 71"));
+    const typed = s.view();
+    try std.testing.expectEqualStrings("Token:", typed.label.slice());
+    try std.testing.expectEqualStrings("71", typed.input.slice());
     try s.key(.enter);
     try std.testing.expect(waitUntil(&s, .text, "ok 71"));
 }
 
-test "layout and render: opaque, dark screen in a bezel, stars and cursor stay inside" {
+test "compose: prompt as label, note before it, short error" {
+    var scr: term.Screen = .{};
+    var v = compose(&scr, .running, true, 0, null, "alice@X");
+    try std.testing.expectEqualStrings("kinit alice@X", v.label.slice());
+    scr.feed("Password expired.  You must change it now.\r\nEnter new password: ");
+    v = compose(&scr, .running, true, 3, null, "alice@X");
+    try std.testing.expectEqualStrings("Enter new password:", v.label.slice());
+    try std.testing.expectEqualStrings("Password expired.  You must change it now.", v.note.slice());
+    scr.feed("\r\nkinit: Password incorrect while getting initial credentials\r\n");
+    v = compose(&scr, .failed, false, 0, null, "alice@X");
+    try std.testing.expectEqualStrings("Password incorrect", v.label.slice());
+    try std.testing.expect(v.failed and !v.cursor);
+}
+
+test "compose: a prompt wider than the terminal is joined" {
+    var scr: term.Screen = .{};
+    const long = "Password for " ++ "a" ** 70 ++ "@EXAMPLE.ORG:";
+    scr.feed(long);
+    const v = compose(&scr, .running, true, 0, null, "");
+    try std.testing.expectEqualStrings(long, v.label.slice());
+}
+
+test "layout and render: opaque, grey panel, long texts stay inside" {
     var font = try text.Font.open();
     defer font.close();
     const lay = layout(&font);
-    try std.testing.expect(lay.w > 400 and lay.w < 700 and lay.h > 80 and lay.h < 200);
+    try std.testing.expect(lay.w == width and lay.h > 70 and lay.h < 140);
     const px = try std.testing.allocator.alloc(u32, @intCast(lay.w * lay.h));
     defer std.testing.allocator.free(px);
     const s = draw.Surface.init(px, lay.w, lay.h);
 
-    var scr: term.Screen = .{};
-    scr.hint("$ kinit a-very-long-principal-name-that-will-not-fit-into-the-window@EXAMPLE.ORG\r\n");
-    scr.feed("Password for a-very-long-principal-name@EXAMPLE.ORG: ");
-    render(s, &font, .{ .scr = &scr, .cursor = true, .stars = 500 });
+    var v: View = .{ .stars = 500, .cursor = true };
+    v.label.set("Password for " ++ "a-very-long-name" ** 6);
+    render(s, &font, v);
     for (px) |p| try std.testing.expectEqual(@as(u32, 0xff), p >> 24);
-    // The bezel is grey, the screen dark.
-    try std.testing.expectEqual(col_bezel, s.get(bezel - 4, @divFloor(lay.h, 2)));
-    try std.testing.expectEqual(col_screen, s.get(lay.w - bezel - 2, lay.h - bezel - 2));
-}
-
-test "render: a character the font lacks does not move the rest of the line" {
-    var font = try text.Font.open();
-    defer font.close();
-    const lay = layout(&font);
-    const a = try std.testing.allocator.alloc(u32, @intCast(lay.w * lay.h));
-    defer std.testing.allocator.free(a);
-    const b = try std.testing.allocator.alloc(u32, @intCast(lay.w * lay.h));
-    defer std.testing.allocator.free(b);
-    var s1: term.Screen = .{};
-    var s2: term.Screen = .{};
-    s1.feed("ab\u{4e2d}cd"); // a CJK character: not in the font
-    s2.feed("ab?cd");
-    render(draw.Surface.init(a, lay.w, lay.h), &font, .{ .scr = &s1, .cursor = false });
-    render(draw.Surface.init(b, lay.w, lay.h), &font, .{ .scr = &s2, .cursor = false });
-    // "d" is in the same place in both: compare the column of cell 4.
-    const x0 = bezel + pad + 4 * lay.cw;
-    var same = true;
-    var y: i32 = bezel + pad;
-    while (y < bezel + pad + lay.rh) : (y += 1) {
-        var x: i32 = x0;
-        while (x < x0 + lay.cw) : (x += 1) {
-            if (a[@intCast(y * lay.w + x)] != b[@intCast(y * lay.w + x)]) same = false;
-        }
-    }
-    try std.testing.expect(same);
+    try std.testing.expectEqual(col_black, s.get(0, 0));
+    try std.testing.expectEqual(col_back, s.get(lay.w - 6, 6));
 }
 
 test "xkbcommon: the layout decides what a key types" {

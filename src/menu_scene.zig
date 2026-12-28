@@ -161,6 +161,7 @@ pub const MenuUi = struct {
         const choice = winmenu.decode(id) orelse return;
         switch (choice) {
             .close => backend.closeWindow(win.obj),
+            .kill => backend.killWindow(win.obj),
             .op => |op| action.windowOp(wm, win, op),
         }
     }

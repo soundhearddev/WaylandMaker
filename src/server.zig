@@ -62,6 +62,10 @@ pub const Server = struct {
     scene_output_layout: *wlr.SceneOutputLayout,
     /// Bottom to top: tiled windows, floating windows, fullscreen windows.
     layers: [3]*wlr.SceneTree,
+    /// Floating windows kept at the bottom / on top: directly under and over
+    /// `layers[1]`, both under the raised Dock.
+    floating_bottom: *wlr.SceneTree,
+    floating_top: *wlr.SceneTree,
     /// Where the Dock, the Clip and the Drawers are, by their level: `below`
     /// under every window, `above` over the tiled and floating ones but
     /// under a fullscreen window (dock_scene.zig).
@@ -185,6 +189,8 @@ pub const Server = struct {
                 try scene.tree.createSceneTree(),
                 try scene.tree.createSceneTree(),
             },
+            .floating_bottom = try scene.tree.createSceneTree(),
+            .floating_top = try scene.tree.createSceneTree(),
             .dock_above = try scene.tree.createSceneTree(),
             .dockapp_above = try scene.tree.createSceneTree(),
             .layer_trees = .{
@@ -242,7 +248,9 @@ pub const Server = struct {
         server.dnd.init(server);
         // Created last in the scene, so raised into its place: above the
         // floating windows, below the fullscreen ones.
-        server.dock_above.node.placeAbove(&server.layers[1].node);
+        server.floating_bottom.node.placeBelow(&server.layers[1].node);
+        server.floating_top.node.placeAbove(&server.layers[1].node);
+        server.dock_above.node.placeAbove(&server.floating_top.node);
         server.dockapp_above.node.placeAbove(&server.dock_above.node);
         // The top layer (panels) is over the windows and the Dock but under
         // a fullscreen window; the overlay layer and the popups stay on top.
@@ -273,7 +281,7 @@ pub const Server = struct {
 
         // The model's view of the compositor.
         wm.obj = backend.handle(backend.WindowManager, server);
-        backend.hooks = .{ .manage_dirty = hookManageDirty, .close_window = hookCloseWindow };
+        backend.hooks = .{ .manage_dirty = hookManageDirty, .close_window = hookCloseWindow, .kill_window = hookKillWindow };
         _ = try manage.createSeat(wm, backend.handle(backend.Seat, server));
 
         try server.addSignals();
@@ -572,6 +580,12 @@ pub const Server = struct {
     fn hookCloseWindow(w: *backend.Window) void {
         const view = backend.from(View, w);
         if (view.toplevel) |t| t.sendClose();
+    }
+
+    fn hookKillWindow(w: *backend.Window) void {
+        const view = backend.from(View, w);
+        // Like XKillClient: the connection is closed, the process is not signalled.
+        if (view.toplevel) |t| t.resource.getClient().destroy();
     }
 
     pub fn nowMs(server: *const Server) u64 {

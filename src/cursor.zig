@@ -735,6 +735,22 @@ pub const Cursor = struct {
             };
         }
 
+        // A middle click on a title bar (or its buttons): the window list.
+        if (!server.lock.locked and pressed and event.button == btn_middle and !server.dnd.dragging() and
+            keys.normalize(c.heldMods()) != keys.normalize(config.modsBits(wm.cfg.mouse_mod)))
+        {
+            if (c.decoAt(c.wlr_cursor.x, c.wlr_cursor.y)) |d| switch (d.part) {
+                .title, .left_button, .right_button => {
+                    server.menu_ui.openAtPointer(.windows);
+                    if (server.menu_ui.isOpen()) {
+                        c.buttons_down += 1;
+                        return;
+                    }
+                },
+                else => {},
+            };
+        }
+
         // Window Maker's title bar, its buttons and the resize bar: they are
         // the window manager's, clients never see these presses.
         if (!server.lock.locked and event.button == btn_left) {
@@ -836,6 +852,8 @@ pub const Cursor = struct {
         // The wheel over the Clip changes the workspace.
         if (event.orientation == .vertical_scroll and c.dockHasPointer() and
             c.server.dock_ui.axis(c.wlr_cursor.x, c.wlr_cursor.y, event.delta)) return;
+        // The wheel on a title bar shades (up) and unshades (down).
+        if (event.orientation == .vertical_scroll and c.wheelOnTitle(event.delta)) return;
         c.server.seat.pointerNotifyAxis(
             event.time_msec,
             event.orientation,
@@ -844,6 +862,22 @@ pub const Cursor = struct {
             event.source,
             event.relative_direction,
         );
+    }
+
+    /// True if the pointer is on a title bar: the wheel is the window manager's
+    /// there. Only a floating window can be shaded.
+    fn wheelOnTitle(c: *Cursor, delta: f64) bool {
+        if (c.server.lock.locked or c.server.dnd.dragging()) return false;
+        const d = c.decoAt(c.wlr_cursor.x, c.wlr_cursor.y) orelse return false;
+        switch (d.part) {
+            .title, .left_button, .right_button => {},
+            else => return false,
+        }
+        // delta 0 is the end of a touchpad scroll.
+        if (d.win.mode == .floating and delta != 0 and d.win.shaded != (delta < 0)) {
+            action.windowOp(c.server.wm, d.win, .shade);
+        }
+        return true;
     }
 
     fn onFrame(listener: *wl.Listener(*wlr.Cursor), _: *wlr.Cursor) void {

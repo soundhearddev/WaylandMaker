@@ -36,8 +36,8 @@ A port of Window Maker's `framewin.c`, new style (`TitleBarStyle = new`), so num
 
 A right click on a title bar (or on one of its buttons) opens Window Maker's window menu (`winmenu.zig`):
 Maximize / Unmaximize, Other maximization > (Vertical, Horizontal, Left half, Right half, Top half, Bottom half, the
-four corners), Miniaturize, Shade / Unshade, Hide, Move To > (the workspaces of the output), Options > Omnipresent,
-Close. Rows that make no sense for the window are greyed out (a tiled window has no halves and no shade).
+four corners), Miniaturize, Shade / Unshade, Hide, Move To > (the workspaces of the output), Options > Keep on top, Keep at bottom, Omnipresent,
+Close, Kill (a submenu asks first; it closes the program's connection, for one that hangs). Rows that make no sense for the window are greyed out (a tiled window has no halves and no shade).
 
 Maximizing a floating window takes part of the work area for its whole frame (`maxgeom.zig`, Window Maker's
 `MAX_VERTICAL`, `MAX_LEFTHALF`, ...); choosing the same kind again goes back to where the window was; moving or
@@ -51,8 +51,13 @@ examples in `default_config.lua`): `maximize_window`, `maximize_vertical`, `maxi
 `maximize_left_half`, `maximize_right_half`, `maximize_top_half`, `maximize_bottom_half`, `maximize_top_left`,
 `maximize_top_right`, `maximize_bottom_left`, `maximize_bottom_right`, `shade_window`.
 
+With `window_snapping = true` (Window Maker's `WindowSnapping`, off by default) a floating window that is dropped with
+the pointer on a screen edge takes that half of the work area, in a corner that quarter; an outline shows it while you
+drag. `snap_top_maximizes` makes the top edge maximize; `snap_edge_detect` (1) and `snap_corner_detect` (10) say how
+near counts. "Unmaximize" or the same maximize key brings the window back to where the drag began.
+
 Mouse: drag the title bar to move (a tiled window floats after `drag_threshold`, or is reordered with
-`tiled_drag = "reorder"`); a double click shades a floating window and maximizes the column of a tiled one; the buttons act when released over
+`tiled_drag = "reorder"`); a double click shades a floating window and maximizes the column of a tiled one; a middle click opens the window list; the wheel shades (up) and unshades (down) a floating window; the buttons act when released over
 the button they were pressed on, and are drawn pushed in meanwhile; the resize bar resizes.
 
 The bars are thin, so a press up to `grab_margin` pixels (default 6) beside one still grabs it, and the resize
